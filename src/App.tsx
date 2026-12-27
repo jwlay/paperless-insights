@@ -1,17 +1,22 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { FileText, RefreshCw, Settings as SettingsIcon, X } from 'lucide-react'
 import { PROGRESS_KEY, useArchive } from '@/api/queries'
 import { ArchiveEdge } from '@/components/ArchiveEdge'
 import { ConnectionSetup } from '@/components/ConnectionSetup'
 import { DocumentPanel } from '@/components/DocumentPanel'
 import { DocumentsGrid } from '@/components/DocumentsGrid'
+import { DrillDialog } from '@/components/DrillDialog'
+import { FilterBar } from '@/components/FilterBar'
+import { ReportDialog } from '@/components/ReportDialog'
+import { SettingsDialog } from '@/components/SettingsDialog'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ArchiveProvider } from '@/context/ArchiveContext'
+import { AppProvider, useApp } from '@/context/AppContext'
+import { download } from '@/core/csv'
+import { BACKUP_KEY } from '@/core/settings'
 import { ConnectionError, disconnect, getConnection, hasServerToken } from '@/lib/connection'
-import { formatCount } from '@/lib/format'
-import { useIsDarkMode } from '@/lib/theme'
+import { formatCount, formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 // ECharts is a large dependency — only load it when the Dashboard tab is actually opened.
@@ -20,6 +25,9 @@ const DashboardPage = lazy(() =>
 )
 
 const queryClient = new QueryClient()
+
+// Until the settings are loaded, sign-in and loading follow the system.
+document.documentElement.classList.toggle('dark', window.matchMedia('(prefers-color-scheme: dark)').matches)
 
 function Loading() {
   const { data } = useQuery<{ loaded: number; total: number } | null>({
@@ -46,10 +54,8 @@ function Main() {
   // Bumped after signing in or out, since the connection lives outside React.
   const [, setSession] = useState(0)
   const [signedOut, setSignedOut] = useState(false)
-  const [tab, setTab] = useState('documents')
-  const [dashboardVisited, setDashboardVisited] = useState(false)
   const connection = getConnection()
-  const { data, error, isFetching, refetch } = useArchive({ enabled: connection !== null && !signedOut })
+  const { data, error, isFetching, refetch, dataUpdatedAt } = useArchive({ enabled: connection !== null && !signedOut })
 
   const rejected = error instanceof ConnectionError && error.problem === 'auth'
   if (!connection || signedOut || (rejected && !hasServerToken())) {
@@ -100,15 +106,85 @@ function Main() {
   }
 
   return (
-    <ArchiveProvider archive={data}>
-      <Tabs
-        value={tab}
-        className="h-svh gap-0"
-        onValueChange={(value) => {
-          setTab(value)
-          if (value === 'dashboard') setDashboardVisited(true)
-        }}
-      >
+    <AppProvider archive={data}>
+      <Shell
+        error={error?.message}
+        actions={
+          <>
+            <Button variant="ghost" onClick={() => refetch()} aria-label={`Reload documents from Paperless, loaded at ${formatTime(dataUpdatedAt)}`} title="Reload documents from Paperless">
+              <RefreshCw className={cn(isFetching && 'animate-spin')} />
+              <span className="tabular-nums max-md:hidden">Loaded at {formatTime(dataUpdatedAt)}</span>
+            </Button>
+            {!hasServerToken() && (
+              <Button variant="ghost" onClick={signOut}>
+                Sign out
+              </Button>
+            )}
+          </>
+        }
+      />
+    </AppProvider>
+  )
+}
+
+function Problems() {
+  const { problems, dismissProblems } = useApp()
+  if (problems.length === 0) return null
+  const original = localStorage.getItem(BACKUP_KEY)
+  return (
+    <div role="alert" className="flex flex-wrap items-start gap-x-6 gap-y-2 border-b border-l-[3px] border-l-flag bg-card px-4 py-2 text-sm">
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold">Some of your setup could not be used. Everything else was kept.</p>
+        <ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul>
+      </div>
+      {original && <Button variant="outline" onClick={() => download('insights-backup.json', original, 'application/json')}>Export the original</Button>}
+      <Button variant="outline" onClick={dismissProblems}>Dismiss</Button>
+    </div>
+  )
+}
+
+function Toast() {
+  const { toast, setToast } = useApp()
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 12_000)
+    return () => clearTimeout(timer)
+  }, [toast, setToast])
+  return (
+    <div role="status" className="pointer-events-none fixed inset-x-0 bottom-4 z-60 flex justify-center px-4">
+      {toast && (
+        <div className="pointer-events-auto flex items-center gap-3 rounded-lg bg-foreground py-1.5 pr-1.5 pl-4 text-sm text-background shadow-lg">
+          {toast.text}
+          {toast.undo && (
+            <button
+              type="button"
+              className="rounded px-2 py-1 font-semibold underline underline-offset-2"
+              onClick={() => {
+                toast.undo!()
+                setToast(null)
+              }}
+            >
+              Undo
+            </button>
+          )}
+          <button type="button" aria-label="Close message" className="rounded p-1.5" onClick={() => setToast(null)}>
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Shell({ actions, error }: { actions: ReactNode; error?: string }) {
+  const { url, setUrl } = useApp()
+  const [dialog, setDialog] = useState<'settings' | 'report' | null>(null)
+  // Kept once opened, so its charts needn't be drawn again.
+  const [dashboardVisited, setDashboardVisited] = useState(false)
+  if (url.tab === 'dashboard' && !dashboardVisited) setDashboardVisited(true)
+  return (
+    <>
+      <Tabs value={url.tab} className="h-svh gap-0" onValueChange={(tab) => setUrl({ tab: tab as typeof url.tab })}>
         <header className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b bg-card px-4 py-2.5 sm:px-6">
           <h1 className="text-lg font-bold tracking-tight">Paperless Insights</h1>
           <TabsList variant="line" className="max-sm:order-last">
@@ -116,52 +192,49 @@ function Main() {
             <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
           </TabsList>
           <div className="ml-auto flex items-center gap-1">
-            <Button variant="ghost" size="icon" onClick={() => refetch()} aria-label="Reload documents from Paperless" title="Reload documents from Paperless">
-              <RefreshCw className={cn(isFetching && 'animate-spin')} />
+            <Button variant="ghost" onClick={() => setDialog('report')} aria-label="Report">
+              <FileText />
+              <span className="max-md:hidden">Report</span>
             </Button>
-            {!hasServerToken() && (
-              <Button variant="ghost" onClick={signOut}>
-                Sign out
-              </Button>
-            )}
+            <Button variant="ghost" onClick={() => setDialog('settings')} aria-label="Settings">
+              <SettingsIcon />
+              <span className="max-md:hidden">Settings</span>
+            </Button>
+            {actions}
           </div>
         </header>
         {error && (
           <p role="alert" className="border-b border-l-[3px] border-l-destructive bg-card px-4 py-2 text-sm">
-            Showing the documents loaded earlier. {error.message}
+            Showing the documents loaded earlier. {error}
           </p>
         )}
+        <Problems />
         <div className="flex min-h-0 flex-1">
-          <div className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
             <ArchiveEdge />
-            {/* forceMount + data-state styling, not conditional rendering — so
-                switching tabs doesn't unmount DocumentsGrid, which holds the
-                filter and sort state everything else reads. */}
+            <FilterBar />
+            {/* Both stay mounted, so switching tabs keeps scroll and selection. */}
             <TabsContent value="documents" forceMount className="min-h-96 data-[state=inactive]:hidden">
               <DocumentsGrid />
             </TabsContent>
-            <TabsContent
-              value="dashboard"
-              forceMount={dashboardVisited ? true : undefined}
-              className="data-[state=inactive]:hidden"
-            >
+            <TabsContent value="dashboard" forceMount={dashboardVisited ? true : undefined} className="data-[state=inactive]:hidden">
               <Suspense fallback={<p className="p-6">Loading dashboard…</p>}>
                 <DashboardPage />
               </Suspense>
             </TabsContent>
-          </div>
+          </main>
           <DocumentPanel />
         </div>
       </Tabs>
-    </ArchiveProvider>
+      <DrillDialog />
+      {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
+      {dialog === 'report' && <ReportDialog onClose={() => setDialog(null)} />}
+      <Toast />
+    </>
   )
 }
 
 export default function App() {
-  const isDark = useIsDarkMode()
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark)
-  }, [isDark])
   return (
     <QueryClientProvider client={queryClient}>
       <Main />

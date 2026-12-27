@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ConnectionError, adoptStoredToken, getConnection } from '@/lib/connection'
 import { toCustomFieldDefs, type CustomFieldDef } from '@/parsing/customFields'
 import { toNormalizedDocument, type NormalizedDocument } from '@/models/document'
+import { buildCatalog, type Catalog } from '@/core/catalog'
 import { fetchAll } from './client'
 import {
   DOCUMENT_FIELDS,
@@ -14,11 +15,31 @@ import {
 export interface Archive {
   documents: NormalizedDocument[]
   customFieldDefs: CustomFieldDef[]
+  catalog: Catalog
+  /** What /config/insights.json holds, if one is mounted; text when it isn't valid JSON. */
+  file: unknown
 }
 
 export const PROGRESS_KEY = ['progress']
 
 const toNameMap = (items: NamedObject[]) => new Map(items.map((item) => [item.id, item.name]))
+
+async function fetchSharedSetup(signal: AbortSignal): Promise<unknown> {
+  try {
+    const res = await fetch('/insights.json', { signal, cache: 'no-store' })
+    // Servers without the file may answer with the app's own page instead.
+    if (!res.ok || res.headers.get('content-type')?.includes('html')) return undefined
+    const text = await res.text()
+    try {
+      return JSON.parse(text)
+    } catch {
+      return text
+    }
+  } catch (cause) {
+    console.error('Could not read the shared setup:', cause)
+    return undefined
+  }
+}
 
 export function useArchive({ enabled }: { enabled: boolean }) {
   return useQuery({
@@ -35,7 +56,7 @@ export function useArchive({ enabled }: { enabled: boolean }) {
 
       // Small request first: if the sign-in is bad, fail once instead of six times.
       const tags = await fetchAll<Tag>(connection, 'tags', { signal })
-      const [documents, correspondents, documentTypes, storagePaths, customFields] =
+      const [documents, correspondents, documentTypes, storagePaths, customFields, file] =
         await Promise.all([
           fetchAll<PaperlessDocument>(connection, 'documents', {
             signal,
@@ -46,6 +67,7 @@ export function useArchive({ enabled }: { enabled: boolean }) {
           fetchAll<NamedObject>(connection, 'document_types', { signal }),
           fetchAll<NamedObject>(connection, 'storage_paths', { signal }),
           fetchAll<CustomField>(connection, 'custom_fields', { signal }),
+          fetchSharedSetup(signal),
         ])
 
       const customFieldDefs = toCustomFieldDefs(customFields)
@@ -72,11 +94,32 @@ export function useArchive({ enabled }: { enabled: boolean }) {
         documentType: documents.some((d) => d.document_type != null),
       }
 
+      const normalized = documents.map((doc) =>
+        toNormalizedDocument(doc, lookups, customFieldDefs, expected, connection.publicUrl),
+      )
+      // Links arrive as IDs; people know documents by title.
+      const titles = new Map(normalized.map((doc) => [doc.id, doc.title]))
+      for (const doc of normalized) {
+        for (const cf of doc.customFields) {
+          if (cf.links) cf.display = cf.links.map((id) => titles.get(id) ?? `#${id}`).join(', ')
+        }
+      }
+
+      const options = (items: NamedObject[]) =>
+        items.map((item) => ({ id: String(item.id), label: item.name }))
       return {
-        documents: documents.map((doc) =>
-          toNormalizedDocument(doc, lookups, customFieldDefs, expected, connection.publicUrl),
-        ),
+        documents: normalized,
+        file,
         customFieldDefs,
+        catalog: buildCatalog(
+          {
+            tags: [...lookups.tags.values()],
+            correspondents: options(correspondents),
+            documentTypes: options(documentTypes),
+            storagePaths: options(storagePaths),
+          },
+          customFieldDefs,
+        ),
       }
     },
   })

@@ -21,13 +21,17 @@ export interface NormalizedDocument {
   addedDate: string | null
   modifiedDate: string | null
   correspondent: string | null
+  correspondentId: number | null
   documentType: string | null
+  documentTypeId: number | null
   storagePath: string | null
+  storagePathId: number | null
   tags: DocumentTag[]
   pageCount: number | null
   originalFileName: string | null
   paperlessUrl: string
-  missingFields: string[]
+  /** Fields it should have but doesn't, as field refs. */
+  gaps: string[]
   /** One entry per field defined in Paperless, whether or not this document has it. */
   customFields: ParsedCustomFieldValue[]
 }
@@ -52,13 +56,13 @@ export function toNormalizedDocument(
     assigned: rawByField.has(def.id),
   }))
 
-  const missingFields: string[] = []
-  if (expected.correspondent && doc.correspondent == null) missingFields.push('Correspondent')
-  if (expected.documentType && doc.document_type == null) missingFields.push('Document type')
+  const gaps: string[] = []
+  if (expected.correspondent && doc.correspondent == null) gaps.push('correspondent')
+  if (expected.documentType && doc.document_type == null) gaps.push('documentType')
   // Paperless attaches custom fields per document, so only a field that was
   // attached and left empty is a gap.
   for (const cf of customFields) {
-    if (cf.assigned && cf.display == null) missingFields.push(cf.fieldName)
+    if (cf.assigned && cf.display == null) gaps.push(`cf:${cf.fieldId}`)
   }
 
   const name = (id: number | null, names: Map<number, string>) =>
@@ -70,6 +74,9 @@ export function toNormalizedDocument(
     createdDate: (doc.created_date ?? doc.created)?.slice(0, 10) ?? null,
     addedDate: doc.added,
     modifiedDate: doc.modified,
+    correspondentId: doc.correspondent,
+    documentTypeId: doc.document_type,
+    storagePathId: doc.storage_path,
     correspondent: name(doc.correspondent, lookups.correspondents),
     documentType: name(doc.document_type, lookups.documentTypes),
     storagePath: name(doc.storage_path, lookups.storagePaths),
@@ -79,7 +86,7 @@ export function toNormalizedDocument(
     pageCount: doc.page_count ?? null,
     originalFileName: doc.original_file_name,
     paperlessUrl: `${baseUrl}/documents/${doc.id}/details`,
-    missingFields,
+    gaps,
     customFields,
   }
 }

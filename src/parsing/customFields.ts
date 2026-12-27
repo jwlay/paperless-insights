@@ -1,5 +1,4 @@
 import type { CustomField } from '@/api/types'
-import { formatDate } from '@/lib/format'
 
 export interface SelectOption {
   id: string
@@ -47,6 +46,8 @@ export interface ParsedCustomFieldValue {
   numericValue: number | null
   /** Only set for monetary values. */
   currency: string | null
+  /** IDs of linked documents. */
+  links?: number[]
 }
 
 // "USD25.11", or a bare "25.11" that uses the field's default currency.
@@ -90,9 +91,11 @@ export function parseCustomFieldValue(def: CustomFieldDef, raw: unknown): Parsed
     case 'select':
       return { ...base, display: def.selectOptions.find((o) => o.id === text)?.label ?? text }
     case 'date':
-      return { ...base, display: formatDate(text) }
+      return { ...base, display: text }
     case 'documentlink':
-      return { ...base, display: Array.isArray(raw) ? raw.map((id) => `#${id}`).join(', ') : text }
+      return Array.isArray(raw)
+        ? { ...base, display: raw.map((id) => `#${id}`).join(', '), links: raw.map(Number) }
+        : { ...base, display: text }
     default:
       return { ...base, display: text }
   }

@@ -1,0 +1,1332 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "baseCurrency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "rates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "period": {
+            "description": "Year or month the rate is for. Leave out for all other times",
+            "type": "string",
+            "pattern": "^\\d{4}(-\\d{2})?$"
+          },
+          "rate": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "What one unit is worth in the base currency"
+          }
+        },
+        "required": [
+          "currency",
+          "rate"
+        ]
+      }
+    },
+    "excluded": {
+      "description": "Documents left out of every total, such as duplicates",
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "anyOf",
+                  "allOf",
+                  "noneOf",
+                  "empty",
+                  "set",
+                  "between",
+                  "greater",
+                  "less",
+                  "equal",
+                  "relative",
+                  "contains",
+                  "notContains",
+                  "yes",
+                  "no"
+                ]
+              },
+              "values": {
+                "description": "For anyOf, allOf, noneOf: names or IDs",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "value": {
+                "description": "For greater, less, equal",
+                "type": "number"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "from": {
+                "description": "For dates: first day, YYYY-MM-DD",
+                "type": "string"
+              },
+              "to": {
+                "description": "For dates: last day, YYYY-MM-DD",
+                "type": "string"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "thisMonth",
+                  "lastMonth",
+                  "thisYear",
+                  "lastYear",
+                  "last30Days",
+                  "last90Days",
+                  "next30Days",
+                  "overdue"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "op"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "any": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf",
+                        "allOf",
+                        "noneOf",
+                        "empty",
+                        "set",
+                        "between",
+                        "greater",
+                        "less",
+                        "equal",
+                        "relative",
+                        "contains",
+                        "notContains",
+                        "yes",
+                        "no"
+                      ]
+                    },
+                    "values": {
+                      "description": "For anyOf, allOf, noneOf: names or IDs",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "value": {
+                      "description": "For greater, less, equal",
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "description": "For dates: first day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "For dates: last day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "thisMonth",
+                        "lastMonth",
+                        "thisYear",
+                        "lastYear",
+                        "last30Days",
+                        "last90Days",
+                        "next30Days",
+                        "overdue"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "any"
+            ]
+          }
+        ]
+      }
+    },
+    "linkedOnce": {
+      "description": "Count documents connected by this document link field only once",
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "keep": {
+          "type": "string",
+          "enum": [
+            "oldest",
+            "newest",
+            "largest"
+          ]
+        }
+      },
+      "required": [
+        "field",
+        "keep"
+      ]
+    },
+    "tagSets": {
+      "description": "Groups of tags to group by",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "tags"
+        ]
+      }
+    },
+    "requiredMetadata": {
+      "description": "Documents matching \"when\" must have these fields",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "when": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf",
+                        "allOf",
+                        "noneOf",
+                        "empty",
+                        "set",
+                        "between",
+                        "greater",
+                        "less",
+                        "equal",
+                        "relative",
+                        "contains",
+                        "notContains",
+                        "yes",
+                        "no"
+                      ]
+                    },
+                    "values": {
+                      "description": "For anyOf, allOf, noneOf: names or IDs",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "value": {
+                      "description": "For greater, less, equal",
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "description": "For dates: first day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "For dates: last day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "thisMonth",
+                        "lastMonth",
+                        "thisYear",
+                        "lastYear",
+                        "last30Days",
+                        "last90Days",
+                        "next30Days",
+                        "overdue"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "any": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf",
+                              "allOf",
+                              "noneOf",
+                              "empty",
+                              "set",
+                              "between",
+                              "greater",
+                              "less",
+                              "equal",
+                              "relative",
+                              "contains",
+                              "notContains",
+                              "yes",
+                              "no"
+                            ]
+                          },
+                          "values": {
+                            "description": "For anyOf, allOf, noneOf: names or IDs",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "value": {
+                            "description": "For greater, less, equal",
+                            "type": "number"
+                          },
+                          "min": {
+                            "type": "number"
+                          },
+                          "max": {
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "For dates: first day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "to": {
+                            "description": "For dates: last day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "period": {
+                            "type": "string",
+                            "enum": [
+                              "thisMonth",
+                              "lastMonth",
+                              "thisYear",
+                              "lastYear",
+                              "last30Days",
+                              "last90Days",
+                              "next30Days",
+                              "overdue"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "op"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "any"
+                  ]
+                }
+              ]
+            },
+            "description": "All must hold. Use {\"any\": [...]} for alternatives."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "when",
+          "fields"
+        ]
+      }
+    },
+    "hiddenTags": {
+      "description": "Tags not shown in the table",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "display": {
+      "type": "object",
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "weekStart": {
+          "anyOf": [
+            {
+              "type": "number",
+              "const": 0
+            },
+            {
+              "type": "number",
+              "const": 1
+            },
+            {
+              "type": "number",
+              "const": 6
+            }
+          ]
+        },
+        "csvSeparator": {
+          "type": "string",
+          "enum": [
+            ",",
+            ";"
+          ]
+        },
+        "recent": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom",
+            "hidden"
+          ]
+        }
+      }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf",
+                        "allOf",
+                        "noneOf",
+                        "empty",
+                        "set",
+                        "between",
+                        "greater",
+                        "less",
+                        "equal",
+                        "relative",
+                        "contains",
+                        "notContains",
+                        "yes",
+                        "no"
+                      ]
+                    },
+                    "values": {
+                      "description": "For anyOf, allOf, noneOf: names or IDs",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "value": {
+                      "description": "For greater, less, equal",
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "description": "For dates: first day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "For dates: last day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "thisMonth",
+                        "lastMonth",
+                        "thisYear",
+                        "lastYear",
+                        "last30Days",
+                        "last90Days",
+                        "next30Days",
+                        "overdue"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "any": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf",
+                              "allOf",
+                              "noneOf",
+                              "empty",
+                              "set",
+                              "between",
+                              "greater",
+                              "less",
+                              "equal",
+                              "relative",
+                              "contains",
+                              "notContains",
+                              "yes",
+                              "no"
+                            ]
+                          },
+                          "values": {
+                            "description": "For anyOf, allOf, noneOf: names or IDs",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "value": {
+                            "description": "For greater, less, equal",
+                            "type": "number"
+                          },
+                          "min": {
+                            "type": "number"
+                          },
+                          "max": {
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "For dates: first day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "to": {
+                            "description": "For dates: last day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "period": {
+                            "type": "string",
+                            "enum": [
+                              "thisMonth",
+                              "lastMonth",
+                              "thisYear",
+                              "lastYear",
+                              "last30Days",
+                              "last90Days",
+                              "next30Days",
+                              "overdue"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "op"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "any"
+                  ]
+                }
+              ]
+            },
+            "description": "All must hold. Use {\"any\": [...]} for alternatives."
+          },
+          "search": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "colId": {
+                  "type": "string"
+                },
+                "sort": {
+                  "type": "string",
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ]
+                }
+              },
+              "required": [
+                "colId",
+                "sort"
+              ]
+            }
+          },
+          "columns": {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "boolean"
+                }
+              },
+              "order": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "widths": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "name",
+          "filter"
+        ]
+      }
+    },
+    "dashboards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf",
+                        "allOf",
+                        "noneOf",
+                        "empty",
+                        "set",
+                        "between",
+                        "greater",
+                        "less",
+                        "equal",
+                        "relative",
+                        "contains",
+                        "notContains",
+                        "yes",
+                        "no"
+                      ]
+                    },
+                    "values": {
+                      "description": "For anyOf, allOf, noneOf: names or IDs",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "value": {
+                      "description": "For greater, less, equal",
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "description": "For dates: first day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "For dates: last day, YYYY-MM-DD",
+                      "type": "string"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "thisMonth",
+                        "lastMonth",
+                        "thisYear",
+                        "lastYear",
+                        "last30Days",
+                        "last90Days",
+                        "next30Days",
+                        "overdue"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "any": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf",
+                              "allOf",
+                              "noneOf",
+                              "empty",
+                              "set",
+                              "between",
+                              "greater",
+                              "less",
+                              "equal",
+                              "relative",
+                              "contains",
+                              "notContains",
+                              "yes",
+                              "no"
+                            ]
+                          },
+                          "values": {
+                            "description": "For anyOf, allOf, noneOf: names or IDs",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "value": {
+                            "description": "For greater, less, equal",
+                            "type": "number"
+                          },
+                          "min": {
+                            "type": "number"
+                          },
+                          "max": {
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "For dates: first day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "to": {
+                            "description": "For dates: last day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "period": {
+                            "type": "string",
+                            "enum": [
+                              "thisMonth",
+                              "lastMonth",
+                              "thisYear",
+                              "lastYear",
+                              "last30Days",
+                              "last90Days",
+                              "next30Days",
+                              "overdue"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "op"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "any"
+                  ]
+                }
+              ]
+            },
+            "description": "All must hold. Use {\"any\": [...]} for alternatives."
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "chart",
+                    "number",
+                    "pivot",
+                    "compare",
+                    "largest",
+                    "calendar",
+                    "list",
+                    "quality",
+                    "recurring",
+                    "text"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "groupBy": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "A field as in conditions, or \"set:<name>\" for a tag set"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "day",
+                        "week",
+                        "month",
+                        "quarter",
+                        "year",
+                        "monthOfYear"
+                      ]
+                    },
+                    "breaks": {
+                      "description": "For numbers: where one range ends and the next begins",
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ]
+                },
+                "splitBy": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "description": "A field as in conditions, or \"set:<name>\" for a tag set"
+                    },
+                    "period": {
+                      "type": "string",
+                      "enum": [
+                        "day",
+                        "week",
+                        "month",
+                        "quarter",
+                        "year",
+                        "monthOfYear"
+                      ]
+                    },
+                    "breaks": {
+                      "description": "For numbers: where one range ends and the next begins",
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ]
+                },
+                "measure": {
+                  "type": "object",
+                  "properties": {
+                    "agg": {
+                      "type": "string",
+                      "enum": [
+                        "count",
+                        "sum",
+                        "average",
+                        "median",
+                        "min",
+                        "max",
+                        "filled"
+                      ]
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "agg"
+                  ]
+                },
+                "visual": {
+                  "type": "string",
+                  "enum": [
+                    "bar",
+                    "line",
+                    "area",
+                    "pie"
+                  ]
+                },
+                "currency": {
+                  "description": "A code, \"each\" for one chart per currency, or \"base\" to convert. Default: the most common one",
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "sort": {
+                  "type": "string",
+                  "enum": [
+                    "value",
+                    "label"
+                  ]
+                },
+                "hideOther": {
+                  "type": "boolean"
+                },
+                "hideNone": {
+                  "type": "boolean"
+                },
+                "share": {
+                  "description": "Show percentages of the total",
+                  "type": "boolean"
+                },
+                "running": {
+                  "description": "Add up over time",
+                  "type": "boolean"
+                },
+                "filter": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf",
+                              "allOf",
+                              "noneOf",
+                              "empty",
+                              "set",
+                              "between",
+                              "greater",
+                              "less",
+                              "equal",
+                              "relative",
+                              "contains",
+                              "notContains",
+                              "yes",
+                              "no"
+                            ]
+                          },
+                          "values": {
+                            "description": "For anyOf, allOf, noneOf: names or IDs",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "value": {
+                            "description": "For greater, less, equal",
+                            "type": "number"
+                          },
+                          "min": {
+                            "type": "number"
+                          },
+                          "max": {
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "For dates: first day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "to": {
+                            "description": "For dates: last day, YYYY-MM-DD",
+                            "type": "string"
+                          },
+                          "period": {
+                            "type": "string",
+                            "enum": [
+                              "thisMonth",
+                              "lastMonth",
+                              "thisYear",
+                              "lastYear",
+                              "last30Days",
+                              "last90Days",
+                              "next30Days",
+                              "overdue"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "op"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "any": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "field": {
+                                  "type": "string",
+                                  "description": "tags, correspondent, documentType, storagePath, title, fileName, created, added, modified, pageCount, missing, or the name of a custom field"
+                                },
+                                "op": {
+                                  "type": "string",
+                                  "enum": [
+                                    "anyOf",
+                                    "allOf",
+                                    "noneOf",
+                                    "empty",
+                                    "set",
+                                    "between",
+                                    "greater",
+                                    "less",
+                                    "equal",
+                                    "relative",
+                                    "contains",
+                                    "notContains",
+                                    "yes",
+                                    "no"
+                                  ]
+                                },
+                                "values": {
+                                  "description": "For anyOf, allOf, noneOf: names or IDs",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "value": {
+                                  "description": "For greater, less, equal",
+                                  "type": "number"
+                                },
+                                "min": {
+                                  "type": "number"
+                                },
+                                "max": {
+                                  "type": "number"
+                                },
+                                "currency": {
+                                  "type": "string"
+                                },
+                                "from": {
+                                  "description": "For dates: first day, YYYY-MM-DD",
+                                  "type": "string"
+                                },
+                                "to": {
+                                  "description": "For dates: last day, YYYY-MM-DD",
+                                  "type": "string"
+                                },
+                                "period": {
+                                  "type": "string",
+                                  "enum": [
+                                    "thisMonth",
+                                    "lastMonth",
+                                    "thisYear",
+                                    "lastYear",
+                                    "last30Days",
+                                    "last90Days",
+                                    "next30Days",
+                                    "overdue"
+                                  ]
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "field",
+                                "op"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "any"
+                        ]
+                      }
+                    ]
+                  },
+                  "description": "All must hold. Use {\"any\": [...]} for alternatives."
+                },
+                "view": {
+                  "description": "ID of a saved view to use as filter",
+                  "type": "string"
+                },
+                "ignorePage": {
+                  "description": "Ignore the filter of the page and the dashboard",
+                  "type": "boolean"
+                },
+                "dateField": {
+                  "type": "string"
+                },
+                "compare": {
+                  "type": "string",
+                  "enum": [
+                    "month",
+                    "quarter",
+                    "year"
+                  ]
+                },
+                "sortField": {
+                  "type": "string"
+                },
+                "ascending": {
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "asTable": {
+                  "type": "boolean"
+                },
+                "width": {
+                  "type": "string",
+                  "enum": [
+                    "half",
+                    "full"
+                  ]
+                },
+                "height": {
+                  "type": "string",
+                  "enum": [
+                    "small",
+                    "medium",
+                    "large"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "cards"
+        ]
+      }
+    },
+    "columns": {
+      "type": "object",
+      "properties": {
+        "visible": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "widths": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "version"
+  ]
+}

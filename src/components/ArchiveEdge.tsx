@@ -1,65 +1,53 @@
 import { useMemo, useState, type PointerEvent } from 'react'
-import { useArchiveContext, type MonthRange } from '@/context/ArchiveContext'
-import { computeBuckets } from '@/lib/archiveEdge'
-import { formatAmount, formatCount, parseDate } from '@/lib/format'
+import { useApp } from '@/context/AppContext'
+import { computeBuckets } from '@/core/edge'
+import type { Clause, Condition } from '@/core/schema'
+import { moneyTotals } from '@/core/totals'
+import { formatCount, formatDate, formatMoney, formatMonth } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 const HEIGHT = 72
+const TOTALS = 4
 
-function monthName(key: string) {
-  return parseDate(`${key}-01`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+interface Range {
+  from: string
+  to: string
 }
 
-function rangeName({ from, to }: MonthRange) {
-  if (from.slice(0, 4) === to.slice(0, 4) && from.endsWith('-01') && to.endsWith('-12')) {
-    return from.slice(0, 4)
-  }
-  return from === to ? monthName(from) : `${monthName(from)} to ${monthName(to)}`
+const isRange = (c: Clause): c is Condition & Range =>
+  !('any' in c) && c.field === 'created' && c.op === 'between' && !!c.from && !!c.to
+
+function rangeName({ from, to }: Range) {
+  const year = from.slice(0, 4)
+  if (from === `${year}-01-01` && to === `${year}-12-31`) return year
+  // Whole months are named, anything else is given to the day.
+  const nextDay = new Date(`${to}T12:00`)
+  nextDay.setDate(nextDay.getDate() + 1)
+  if (!from.endsWith('-01') || nextDay.getDate() !== 1) return `${formatDate(from)} to ${formatDate(to)}`
+  return from.slice(0, 7) === to.slice(0, 7) ? formatMonth(from) : `${formatMonth(from)} to ${formatMonth(to)}`
 }
 
 /** The whole archive seen from the side: one stack of paper per month. */
 export function ArchiveEdge() {
-  const { documents, filtered, range, setRange, view, setView, clearFilters } = useArchiveContext()
+  const { all, filtered, leftOut, excluded, catalog, url, setUrl, setFilter, clearFilters, setDrill } = useApp()
   const [drag, setDrag] = useState<{ start: number; end: number } | null>(null)
   const [hovered, setHovered] = useState<number | null>(null)
+  const [showAll, setShowAll] = useState(false)
 
-  const buckets = useMemo(() => computeBuckets(documents), [documents])
+  const buckets = useMemo(() => computeBuckets(all), [all])
   const matches = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const doc of filtered) {
-      const month = doc.createdDate?.slice(0, 7)
-      if (month) counts.set(month, (counts.get(month) ?? 0) + 1)
-    }
-    return buckets.map((bucket) => {
-      let sum = 0
-      for (const [month, count] of counts) if (month >= bucket.from && month <= bucket.to) sum += count
-      return sum
-    })
+    const ids = new Set(filtered.map((d) => d.id))
+    return buckets.map((b) => b.docs.reduce((n, d) => n + Number(ids.has(d.id)), 0))
   }, [buckets, filtered])
-  const years = useMemo(() => {
-    const spans = new Map<number, number>()
-    for (const { year } of buckets) spans.set(year, (spans.get(year) ?? 0) + 1)
-    return [...spans.keys()]
-  }, [buckets])
+  const years = useMemo(() => [...new Set(buckets.map((b) => b.year))], [buckets])
+  const totals = useMemo(() => moneyTotals(filtered, catalog, excluded), [filtered, catalog, excluded])
+  const missing = useMemo(() => filtered.reduce((n, d) => n + Number(d.gaps.length > 0), 0), [filtered])
 
-  const summary = useMemo(() => {
-    let missing = 0
-    const totals = new Map<string, { sum: number; docs: number }>()
-    for (const doc of filtered) {
-      if (doc.missingFields.length > 0) missing += 1
-      for (const cf of doc.customFields) {
-        if (cf.dataType !== 'monetary' || cf.numericValue == null) continue
-        const key = [cf.fieldName, cf.currency].filter(Boolean).join(' ')
-        const total = totals.get(key) ?? { sum: 0, docs: 0 }
-        total.sum += cf.numericValue
-        total.docs += 1
-        totals.set(key, total)
-      }
-    }
-    return { missing, totals: [...totals].sort((a, b) => b[1].docs - a[1].docs).slice(0, 4) }
-  }, [filtered])
+  const range = url.filter.find(isRange) ?? null
+  const isMissing = (c: Clause) => !('any' in c) && c.field === 'missing' && c.op === 'set'
+  const onlyMissing = url.filter.some(isMissing)
 
-  const tallest = Math.max(1, ...buckets.map((b) => b.count))
+  const tallest = Math.max(1, ...buckets.map((b) => b.docs.length))
   // Whole sheets only, and at least one wherever there is anything at all.
   const sheets = (count: number) => (count === 0 ? 0 : Math.max(1, Math.round((count / tallest) * (HEIGHT / 4))) * 4)
 
@@ -68,26 +56,23 @@ export function ArchiveEdge() {
     const index = Math.floor(((e.clientX - box.left) / box.width) * buckets.length)
     return Math.min(buckets.length - 1, Math.max(0, index))
   }
+  function toggleRange({ from, to }: Range) {
+    const rest = url.filter.filter((c) => !isRange(c))
+    setFilter(range?.from === from && range.to === to ? rest : [...rest, { field: 'created', op: 'between', from, to }])
+  }
   function finishDrag() {
     if (!drag) return
-    const next = {
-      from: buckets[Math.min(drag.start, drag.end)].from,
-      to: buckets[Math.max(drag.start, drag.end)].to,
-    }
-    toggleRange(next)
+    toggleRange({ from: buckets[Math.min(drag.start, drag.end)].from, to: buckets[Math.max(drag.start, drag.end)].to })
     setDrag(null)
   }
-  function toggleRange(next: MonthRange) {
-    setRange(range?.from === next.from && range.to === next.to ? null : next)
-  }
 
-  const isFiltered = filtered.length !== documents.length || range !== null || view !== 'all'
+  const isFiltered = url.filter.length > 0 || url.search !== ''
   const low = drag ? Math.min(drag.start, drag.end) : -1
   const high = drag ? Math.max(drag.start, drag.end) : -1
   const pointed = drag
     ? rangeName({ from: buckets[low].from, to: buckets[high].to })
     : hovered != null && buckets[hovered]
-      ? `${rangeName(buckets[hovered])}: ${formatCount(buckets[hovered].count)} documents`
+      ? `${rangeName(buckets[hovered])}: ${formatCount(buckets[hovered].docs.length)} ${buckets[hovered].docs.length === 1 ? 'document' : 'documents'}`
       : range
         ? rangeName(range)
         : ''
@@ -97,26 +82,57 @@ export function ArchiveEdge() {
       <div className="mb-4 flex flex-wrap items-baseline gap-x-6 gap-y-1">
         <p className="text-3xl font-semibold tracking-tight tabular-nums" aria-live="polite">
           {formatCount(filtered.length)}{' '}
-          {isFiltered
-            ? `of ${formatCount(documents.length)} documents`
-            : filtered.length === 1
-              ? 'document'
-              : 'documents'}
+          {isFiltered ? `of ${formatCount(all.length)} documents` : filtered.length === 1 ? 'document' : 'documents'}
         </p>
-        {summary.totals.map(([label, { sum }]) => (
-          <p key={label} className="text-base">
+        {totals.map(({ field, label, currency, entries, total }, i) => (
+          <button
+            key={`${field} ${currency}`}
+            type="button"
+            onClick={() => setDrill({ title: `${label}${currency ? `, ${currency}` : ''}`, entries, format: (v) => formatMoney(v, currency) })}
+            className={cn('text-base hover:text-primary', !showAll && i >= TOTALS && 'hidden', !showAll && i >= 1 && 'max-sm:hidden')}
+          >
             <span className="text-muted-foreground">{label}</span>{' '}
-            <span className="font-semibold tabular-nums">{formatAmount(sum)}</span>
-          </p>
+            <span className="font-semibold tabular-nums">{formatMoney(total, currency)}</span>
+          </button>
         ))}
-        {(summary.missing > 0 || view === 'missing') && (
+        {totals.length > 1 && (
           <button
             type="button"
-            aria-pressed={view === 'missing'}
-            onClick={() => setView(view === 'missing' ? 'all' : 'missing')}
-            className="flex items-baseline gap-2 text-base underline decoration-flag decoration-2 underline-offset-4 hover:decoration-4"
+            aria-expanded={showAll}
+            onClick={() => setShowAll(!showAll)}
+            className={cn('text-sm font-semibold text-primary hover:underline', totals.length <= TOTALS && 'sm:hidden')}
           >
-            {formatCount(summary.missing)} missing metadata
+            {showAll ? (
+              'Fewer totals'
+            ) : (
+              <>
+                <span className="sm:hidden">{formatCount(totals.length - 1)} more</span>
+                <span className="max-sm:hidden">{formatCount(totals.length - TOTALS)} more</span>
+              </>
+            )}
+          </button>
+        )}
+        {leftOut.length > 0 && (
+          <button
+            type="button"
+            aria-pressed={url.includeExcluded}
+            onClick={() => setUrl({ includeExcluded: !url.includeExcluded })}
+            title={url.includeExcluded ? 'Leave them out again' : 'Count them too'}
+            className="text-base underline underline-offset-4 hover:text-primary"
+          >
+            {url.includeExcluded
+              ? `Counting ${formatCount(leftOut.length)} normally left out`
+              : `${formatCount(leftOut.length)} left out of totals`}
+          </button>
+        )}
+        {(missing > 0 || onlyMissing) && (
+          <button
+            type="button"
+            aria-pressed={onlyMissing}
+            onClick={() => setFilter(onlyMissing ? url.filter.filter((c) => !isMissing(c)) : [...url.filter, { field: 'missing', op: 'set' }])}
+            className="text-base underline decoration-flag decoration-2 underline-offset-4 hover:decoration-4"
+          >
+            {formatCount(missing)} missing metadata
           </button>
         )}
         <span className="ml-auto flex items-baseline gap-4 text-sm">
@@ -131,10 +147,11 @@ export function ArchiveEdge() {
 
       {buckets.length > 0 && (
         <>
-          {/* Pointer shortcut only. The year buttons below, and the grid's own
-              date filter, do the same from the keyboard. */}
+          {/* Pointer shortcut only. The year buttons below and the date filter do
+              the same from the keyboard. */}
           <div
             aria-hidden="true"
+            data-testid="edge"
             className="flex cursor-crosshair touch-pan-y items-end border-b border-edge select-none"
             style={{ height: HEIGHT }}
             onPointerDown={(e) => {
@@ -154,42 +171,33 @@ export function ArchiveEdge() {
             {buckets.map((bucket, i) => (
               <div
                 key={bucket.from}
-                className={cn(
-                  'relative h-full min-w-0 flex-1 px-px',
-                  (drag ? i >= low && i <= high : i === hovered) && 'bg-primary/15',
-                )}
+                className={cn('relative h-full min-w-0 flex-1 px-px', (drag ? i >= low && i <= high : i === hovered) && 'bg-primary/15')}
               >
-                <div
-                  className="sheets absolute inset-x-px bottom-0 text-edge"
-                  style={{ height: sheets(bucket.count) }}
-                />
-                <div
-                  className="sheets absolute inset-x-px bottom-0 text-primary"
-                  style={{ height: sheets(matches[i]) }}
-                />
+                <div className="sheets absolute inset-x-px bottom-0 text-edge" style={{ height: sheets(bucket.docs.length) }} />
+                <div className="sheets absolute inset-x-px bottom-0 text-primary" style={{ height: sheets(matches[i]) }} />
               </div>
             ))}
           </div>
           <div className="flex">
             {years.map((year) => {
-              const span = { from: `${String(year).padStart(4, '0')}-01`, to: `${String(year).padStart(4, '0')}-12` }
+              const full = String(year).padStart(4, '0')
+              const span = { from: `${full}-01-01`, to: `${full}-12-31` }
               const active = range?.from === span.from && range.to === span.to
               return (
                 <button
                   key={year}
                   type="button"
                   aria-pressed={active}
-                  aria-label={`Show only ${year}`}
+                  title={`Show only ${year}`}
                   onClick={() => toggleRange(span)}
                   className={cn(
                     'min-w-0 flex-1 overflow-hidden border-l border-edge py-1.5 pl-1.5 text-left font-condensed text-sm tabular-nums hover:text-primary',
                     active ? 'font-bold text-primary' : 'text-muted-foreground',
                   )}
                 >
-                  <span className={cn('max-sm:hidden', years.length > 24 && 'hidden')}>{year}</span>
-                  <span className={cn('sm:hidden', years.length > 24 && 'sm:inline')}>
-                    {String(year).slice(-2)}
-                  </span>
+                  {/* Narrow buttons clip the century, never the name. */}
+                  <span className={cn('max-sm:sr-only', years.length > 24 && 'sr-only')}>{full.slice(0, 2)}</span>
+                  {full.slice(2)}
                 </button>
               )
             })}

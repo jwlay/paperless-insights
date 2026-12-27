@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test-build:
+    name: Lint, test, and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # No .nvmrc or package.json engines field. Matches the Dockerfile (node:22).
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium-headless-shell
+      - run: npm run test:e2e
+
+  container:
+    name: Container refuses writes
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: docker build -t paperless-insights .
+      - name: Start an invented Paperless and the container
+        run: |
+          COUNT=20 node e2e/mock-paperless.mjs &
+          docker run -d --name insights -p 8080:80 --add-host=host.docker.internal:host-gateway \
+            -e PAPERLESS_URL=http://host.docker.internal:9100 -e PAPERLESS_API_TOKEN="$TOKEN" paperless-insights
+          curl -s -o /dev/null --retry 20 --retry-all-errors --retry-delay 1 --fail http://localhost:8080/api/tags/
+      - run: docker/test-proxy.sh http://localhost:8080
+      - if: failure()
+        run: docker logs insights

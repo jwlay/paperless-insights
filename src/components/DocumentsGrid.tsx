@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import { themeQuartz } from 'ag-grid-community'
-import type { ColDef, FullWidthCellKeyDownEvent, CellKeyDownEvent, RowClassRules } from 'ag-grid-community'
-import type { NormalizedDocument } from '@/models/document'
-import { buildDocumentColumnDefs, defaultHiddenColumns, getColId } from '@/grid/columns'
-import { getColumnChoices, saveColumnChoices } from '@/grid/columnChoices'
-import { getSavedViews, type SavedView } from '@/grid/savedViews'
-import { Input } from '@/components/ui/input'
+import type { CellKeyDownEvent, ColDef, FullWidthCellKeyDownEvent, GridApi, RowClassRules } from 'ag-grid-community'
+import { ChevronDown } from 'lucide-react'
+import { Popover } from 'radix-ui'
+import { Check } from '@/components/form'
 import { Button } from '@/components/ui/button'
-import { ColumnVisibilityMenu } from '@/components/ColumnVisibilityMenu'
-import { ViewsMenu } from '@/components/ViewsMenu'
-import { useArchiveContext, type BuiltInViewId } from '@/context/ArchiveContext'
-import { inRange } from '@/lib/archiveEdge'
+import { useApp } from '@/context/AppContext'
+import { numberOf } from '@/core/catalog'
+import { download, toCsv } from '@/core/csv'
+import { moneyTotals } from '@/core/totals'
+import { arrangeColumns, buildColumnDefs, documentRows, sortDocuments } from '@/grid/columns'
+import { formatCount, formatDate, formatMoney } from '@/lib/format'
+import type { NormalizedDocument } from '@/models/document'
 
 // Colors come from index.css, so light and dark need no separate themes.
 const gridTheme = themeQuartz.withParams({
@@ -36,128 +37,164 @@ const gridTheme = themeQuartz.withParams({
 })
 
 const rowClassRules: RowClassRules<NormalizedDocument> = {
-  'row-flagged': (params) => (params.data?.missingFields.length ?? 0) > 0,
+  'row-flagged': ({ data }) => (data?.gaps.length ?? 0) > 0,
 }
-const defaultColDef: ColDef = { sortable: true, filter: true, resizable: true }
+const defaultColDef: ColDef<NormalizedDocument> = { sortable: true, resizable: true }
+const PHONE_PAGE = 50
 
-function matchesView(doc: NormalizedDocument, view: BuiltInViewId, cutoff: string): boolean {
-  switch (view) {
-    case 'missing':
-      return doc.missingFields.length > 0
-    case 'inbox':
-      return doc.tags.some((tag) => tag.isInbox)
-    case 'last30':
-      return (doc.addedDate ?? '') >= cutoff
-    default:
-      return true
-  }
+const phoneQuery = window.matchMedia('(max-width: 639px)')
+const useIsPhone = () =>
+  useSyncExternalStore(
+    (listener) => {
+      phoneQuery.addEventListener('change', listener)
+      return () => phoneQuery.removeEventListener('change', listener)
+    },
+    () => phoneQuery.matches,
+  )
+
+function PhoneList({ docs, moneyRef }: { docs: NormalizedDocument[]; moneyRef: string | undefined }) {
+  const { select } = useApp()
+  const [shown, setShown] = useState(PHONE_PAGE)
+  const ids = useMemo(() => docs.map((d) => d.id), [docs])
+  if (docs.length === 0) return <p>No documents match these filters.</p>
+  return (
+    <>
+      <ul className="divide-y border-y bg-card">
+        {docs.slice(0, shown).map((doc) => {
+          const amount = moneyRef ? numberOf(doc, moneyRef) : null
+          return (
+            <li key={doc.id} className={doc.gaps.length ? 'border-l-[3px] border-l-flag' : undefined}>
+              <button type="button" onClick={() => select(doc.id, ids)} className="flex w-full items-baseline gap-3 px-3 py-2.5 text-left">
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 font-semibold">{doc.title}</span>
+                  <span className="block text-sm text-muted-foreground">{[doc.correspondent, formatDate(doc.createdDate)].filter(Boolean).join(', ')}</span>
+                </span>
+                {amount && <span className="shrink-0 tabular-nums">{formatMoney(amount.value, amount.currency)}</span>}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {docs.length > shown && <Button variant="outline" className="mt-3" onClick={() => setShown((n) => n + PHONE_PAGE)}>Show more</Button>}
+    </>
+  )
 }
 
 export function DocumentsGrid() {
-  const { documents, customFieldDefs, setFiltered, range, view, search, setSearch, gridApiRef, select } =
-    useArchiveContext()
-  const [choices, setChoices] = useState(getColumnChoices)
-  const [savedViews, setSavedViews] = useState<SavedView[]>(getSavedViews)
+  const { all, filtered, catalog, settings, excluded, columns, setColumns, sort, setSort, select } = useApp()
+  const api = useRef<GridApi<NormalizedDocument> | null>(null)
+  const isPhone = useIsPhone()
+  const [ticked, setTicked] = useState<Set<number>>(new Set())
 
-  const rowData = useMemo(() => {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
-    return documents.filter((doc) => inRange(doc, range) && matchesView(doc, view, cutoff))
-  }, [documents, range, view])
+  const arranged = useMemo(() => arrangeColumns(catalog, all, columns), [catalog, all, columns])
+  const columnDefs = useMemo(() => buildColumnDefs(arranged, columns, sort), [arranged, columns, sort])
+  const hiddenTags = useMemo(() => new Set(settings.hiddenTags), [settings.hiddenTags])
+  const context = useMemo(() => ({ hiddenTags }), [hiddenTags])
+  const visible = arranged.filter((c) => c.visible).map((c) => c.field)
 
-  const baseColumnDefs = useMemo(() => buildDocumentColumnDefs(customFieldDefs), [customFieldDefs])
-  const hiddenFields = useMemo(() => {
-    const hidden = defaultHiddenColumns(documents, customFieldDefs)
-    for (const [colId, visible] of Object.entries(choices)) {
-      if (visible) hidden.delete(colId)
-      else hidden.add(colId)
-    }
-    return hidden
-  }, [documents, customFieldDefs, choices])
+  // Ticked rows that a filter has hidden don't count.
+  const chosen = useMemo(() => filtered.filter((d) => ticked.has(d.id)), [filtered, ticked])
+  const totals = useMemo(() => moneyTotals(chosen.length ? chosen : filtered, catalog, excluded), [chosen, filtered, catalog, excluded])
 
-  // Column visibility is driven entirely by this state (not by imperative grid
-  // API calls) so it can never fight with the declarative columnDefs prop.
-  const columnDefs = useMemo<ColDef<NormalizedDocument>[]>(
-    () =>
-      baseColumnDefs.map((col) => {
-        const colId = getColId(col)
-        return colId ? { ...col, hide: hiddenFields.has(colId) } : col
-      }),
-    [baseColumnDefs, hiddenFields],
-  )
-
-  function toggleColumn(colId: string, visible: boolean) {
-    const next = { ...choices, [colId]: visible }
-    setChoices(next)
-    saveColumnChoices(next)
-  }
-
-  // Publishes whatever the grid currently shows so the overview and Dashboard
-  // use the same set instead of re-implementing AG Grid's filter logic.
-  const publish = useCallback(() => {
-    const api = gridApiRef.current
-    if (!api) return
-    const rows: NormalizedDocument[] = []
-    api.forEachNodeAfterFilter((node) => {
-      if (node.data) rows.push(node.data)
+  const inOrder = (): NormalizedDocument[] => {
+    const docs: NormalizedDocument[] = []
+    api.current?.forEachNodeAfterFilterAndSort(({ data }) => {
+      if (data) docs.push(data)
     })
-    setFiltered(rows)
-  }, [gridApiRef, setFiltered])
-
-  // Filters report their own changes, but a new range or view swaps rowData.
-  useEffect(publish, [rowData, publish])
+    return docs
+  }
+  const open = (doc: NormalizedDocument | undefined) => {
+    if (doc) select(doc.id, inOrder().map((d) => d.id))
+  }
+  const phoneDocs = useMemo(() => (isPhone ? sortDocuments(filtered, catalog, sort) : []), [isPhone, filtered, catalog, sort])
+  const moneyRef = arranged.find((c) => c.field.type === 'money')?.field.ref
 
   return (
     <div className="flex h-full flex-col gap-3 px-4 pb-4 sm:px-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          aria-label="Search documents"
-          placeholder="Search documents"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full bg-card sm:w-80"
-        />
-        <ViewsMenu savedViews={savedViews} onSavedViewsChange={setSavedViews} />
-        <ColumnVisibilityMenu columnDefs={baseColumnDefs} hiddenFields={hiddenFields} onToggle={toggleColumn} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {!isPhone && (
+          <Popover.Root>
+            <Popover.Trigger asChild><Button variant="outline">Columns <ChevronDown /></Button></Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content align="end" sideOffset={6} collisionPadding={12} aria-label="Columns" className="z-50 max-h-(--radix-popover-content-available-height) w-72 space-y-1.5 overflow-y-auto rounded-lg border bg-popover p-3 shadow-lg">
+                {arranged.map(({ field, visible: on }) => (
+                  <Check key={field.ref} label={field.label} checked={on} onChange={(next) => setColumns({ ...columns, visible: { ...columns.visible, [field.ref]: next } })} />
+                ))}
+                <p className="pt-2 text-sm text-muted-foreground">Drag a column heading to move it.</p>
+                <button type="button" className="text-sm font-semibold text-primary hover:underline" onClick={() => setColumns(undefined)}>Reset columns</button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        )}
         <Button
           variant="outline"
-          onClick={() =>
-            gridApiRef.current?.exportDataAsCsv({
-              fileName: 'paperless-insights-documents.csv',
-              columnKeys: columnDefs.filter((c) => !c.hide && c.headerName).map((c) => getColId(c)!),
-            })
-          }
+          onClick={() => download('documents.csv', toCsv(documentRows(isPhone ? phoneDocs : inOrder(), visible, hiddenTags), settings.display?.csvSeparator))}
         >
           Export CSV
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1">
-        <AgGridReact<NormalizedDocument>
-          theme={gridTheme}
-          rowData={rowData}
-          getRowId={(params) => String(params.data.id)}
-          columnDefs={columnDefs}
-          defaultColDef={defaultColDef}
-          quickFilterText={search}
-          // Fading rows stay clickable for a moment and swallow the click.
-          animateRows={false}
-          rowClassRules={rowClassRules}
-          onGridReady={(e) => {
-            gridApiRef.current = e.api
-            publish()
-          }}
-          onFilterChanged={publish}
-          onRowClicked={(e) => {
-            // The link at the end of a row opens Paperless, not the panel.
-            if (!(e.event?.target as HTMLElement | null)?.closest('a')) select(e.data?.id ?? null)
-          }}
-          onCellKeyDown={(e: CellKeyDownEvent<NormalizedDocument> | FullWidthCellKeyDownEvent<NormalizedDocument>) => {
-            if ((e.event as KeyboardEvent | null)?.key === 'Enter') select(e.data?.id ?? null)
-          }}
-          overlayNoRowsTemplate="No documents match these filters."
-        />
-      </div>
+      {isPhone ? (
+        <PhoneList docs={phoneDocs} moneyRef={moneyRef} />
+      ) : (
+        <div className="min-h-0 flex-1">
+          <AgGridReact<NormalizedDocument>
+            theme={gridTheme}
+            rowData={filtered}
+            getRowId={({ data }) => String(data.id)}
+            columnDefs={columnDefs}
+            defaultColDef={defaultColDef}
+            context={context}
+            rowSelection={{ mode: 'multiRow', enableClickSelection: false, selectAll: 'filtered' }}
+            onSelectionChanged={(e) => setTicked(new Set(e.api.getSelectedRows().map((r) => r.id)))}
+            // Fading rows stay clickable for a moment and swallow the click.
+            animateRows={false}
+            rowClassRules={rowClassRules}
+            onGridReady={(e) => (api.current = e.api)}
+            onSortChanged={(e) => {
+              if (!e.source.startsWith('ui')) return
+              setSort(
+                e.api
+                  .getColumnState()
+                  .filter((c) => c.sort)
+                  .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0))
+                  .map((c) => ({ colId: c.colId, sort: c.sort as 'asc' | 'desc' })),
+              )
+            }}
+            onDragStopped={(e) => {
+              const order = e.api.getColumnState().map((c) => c.colId).filter((ref) => catalog.byRef.has(ref))
+              if (order.join() !== arranged.map((c) => c.field.ref).join()) setColumns({ ...columns, order })
+            }}
+            onColumnResized={(e) => {
+              if (!e.finished) return
+              e.api.refreshCells({ columns: ['tags'], force: true })
+              if (e.source === 'uiColumnResized' && e.column) {
+                setColumns({ ...columns, widths: { ...columns.widths, [e.column.getColId()]: Math.round(e.column.getActualWidth()) } })
+              }
+            }}
+            onRowClicked={(e) => {
+              // The link opens Paperless and the checkbox selects, neither the panel.
+              if (!(e.event?.target as HTMLElement | null)?.closest('a, input')) open(e.data)
+            }}
+            onCellKeyDown={(e: CellKeyDownEvent<NormalizedDocument> | FullWidthCellKeyDownEvent<NormalizedDocument>) => {
+              if ((e.event as KeyboardEvent | null)?.key === 'Enter') open(e.data)
+            }}
+            overlayNoRowsTemplate="No documents match these filters."
+          />
+        </div>
+      )}
+      {!isPhone && totals.length > 0 && (
+        // Below the table instead of inside it, so no amount is ever scrolled out of sight.
+        <p aria-live="polite" className="-mt-3 flex flex-wrap gap-x-6 gap-y-1 border border-t-0 bg-card px-4 py-2 text-sm">
+          <span className="font-semibold">{chosen.length ? `${formatCount(chosen.length)} selected` : 'Total'}</span>
+          {totals.map((t) => (
+            <span key={`${t.field} ${t.currency}`} className="tabular-nums">
+              {new Set(totals.map((o) => o.field)).size > 1 && <span className="text-muted-foreground">{t.label} </span>}
+              {formatMoney(t.total, t.currency)}
+            </span>
+          ))}
+        </p>
+      )}
     </div>
   )
 }

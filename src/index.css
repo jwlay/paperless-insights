@@ -119,3 +119,42 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* A report prints by itself, in black on white whatever the theme. */
+@page {
+  margin: 15mm;
+}
+@media print {
+  .report h3 {
+    break-after: avoid;
+  }
+  .report tr {
+    break-inside: avoid;
+  }
+  body:has(.report) > *:not(:has(.report)):not(.report),
+  body:has(.report) [data-slot='dialog-overlay'],
+  .report [data-slot='dialog-close'] {
+    display: none !important;
+  }
+  body:has(.report) {
+    background: #fff;
+    overflow: visible !important;
+  }
+  .report {
+    --foreground: #000;
+    --muted-foreground: #444;
+    --primary: #000;
+    --border: #bbb;
+    position: static !important;
+    display: block !important;
+    max-width: none !important;
+    max-height: none !important;
+    /* Alone: next to transform, the build merges the two and loses this one. */
+    translate: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+}

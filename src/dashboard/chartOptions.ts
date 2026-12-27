@@ -1,347 +1,200 @@
 import type { EChartsOption } from 'echarts'
-import type { NormalizedDocument } from '@/models/document'
-import { formatAmount, formatCount } from '@/lib/format'
-import {
-  computeAddedOverTime,
-  computeCurrencyDistribution,
-  computeDailyActivity,
-  computeGroups,
-  computeLargestValues,
-  computeMissingFields,
-  computeStackedGroups,
-  fillMonths,
-  type StackedGroups,
-} from './aggregate'
-import type { ChartConfig } from './chartConfig'
-import type { ChartPalette } from './colors'
+import { NONE, OTHER, colorSlots, isAdditive, isOrdered, isTime, type Context, type Panel, type Result } from '@/core/aggregate'
+import type { Card } from '@/core/schema'
+import { formatCompact, formatCount, formatMoney, formatNumber, formatPercent } from '@/lib/format'
 
-export function rankedBarOption(
-  items: { label: string; value: number }[],
-  color: string,
-  valueFormatter: (v: number) => string,
-  palette: ChartPalette,
-): EChartsOption {
-  const sorted = [...items].sort((a, b) => a.value - b.value)
-  return {
-    grid: { left: 0, right: 64, top: 8, bottom: 8, containLabel: true },
+// ECharts draws to canvas, which can't use CSS variables. Keep accent, surface and
+// ink in step with index.css. The eight categorical colors are validated for color
+// blindness on both surfaces; four are under 3:1 on white, which is why every
+// chart also has a table.
+const LIGHT = {
+  categorical: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+  other: '#8d979c', accent: '#3a3f9f', faint: '#cfd1ec', warning: '#d9921a', surface: '#ffffff',
+  ink: '#1d2b33', secondary: '#3f4e57', muted: '#5a6972', grid: '#e3e7e8', axis: '#b7c0c4',
+}
+const DARK: typeof LIGHT = {
+  categorical: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+  other: '#7f8b91', accent: '#a3a9f5', faint: '#454b78', warning: '#e9ae45', surface: '#273034',
+  ink: '#e8edee', secondary: '#c5ced1', muted: '#a3b1b7', grid: '#374348', axis: '#52616a',
+}
+export const paletteFor = (dark: boolean) => (dark ? DARK : LIGHT)
+export type Palette = typeof LIGHT
+
+/** Writes a value the way the card means it. */
+export function valueFormat(card: Card, result: Result, panel: Panel): (value: number | null) => string {
+  const total = panel.total.value ?? 0
+  const plain = (v: number) =>
+    result.isMoney ? formatMoney(v, panel.currency) : card.measure?.agg === undefined || ['count', 'filled'].includes(card.measure.agg) ? formatCount(v) : formatNumber(v)
+  return (v) => (v == null ? '' : card.share && total ? formatPercent(v / total) : plain(v))
+}
+
+// Every slice has its own line below the pie, where names never get cut off.
+const PIE_ROW = 22
+
+/** A pie can't show negative parts, and averages are not parts of anything. */
+export function drawnAs(card: Card, panel: Panel, ctx: Context): 'bar' | 'column' | 'line' | 'area' | 'pie' {
+  const time = isTime(card.kind === 'compare' ? (card.groupBy ?? { field: card.dateField ?? 'created' }) : card.groupBy, ctx.catalog)
+  const visual = card.visual ?? 'bar'
+  if (visual === 'pie') {
+    const possible = !time && !card.splitBy && isAdditive(card.measure ?? { agg: 'count' }) && panel.marks.every((m) => (m.value ?? 0) >= 0)
+    return possible ? 'pie' : time ? 'column' : 'bar'
+  }
+  if ((visual === 'line' || visual === 'area') && time) return visual
+  return isOrdered(card.groupBy, ctx.catalog) || time ? 'column' : 'bar'
+}
+
+export function autoHeight(card: Card, panel: Panel, ctx: Context): number {
+  if (card.height) return { small: 180, medium: 280, large: 440 }[card.height]
+  const shape = drawnAs(card, panel, ctx)
+  if (shape === 'pie') return 200 + panel.marks.length * PIE_ROW
+  if (shape !== 'bar') return 260
+  const perMark = card.kind === 'compare' ? 40 : 26
+  return Math.min(520, Math.max(90, panel.marks.length * perMark + (panel.segments.length ? 60 : 24)))
+}
+
+export function chartOption(card: Card, result: Result, panel: Panel, ctx: Context, dark: boolean): EChartsOption {
+  const p = paletteFor(dark)
+  const format = valueFormat(card, result, panel)
+  const shape = drawnAs(card, panel, ctx)
+  const horizontal = shape === 'bar'
+  const { marks, segments } = panel
+  const compact = (v: number) => (card.share ? format(v) : formatCompact(v))
+  const base: EChartsOption = {
+    animationDuration: 250,
+    textStyle: { fontFamily: '"Sofia Sans Variable", sans-serif', fontSize: 13 },
     tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-      valueFormatter: (v) => valueFormatter(Number(v)),
+      confine: true,
+      backgroundColor: p.surface,
+      borderColor: p.axis,
+      textStyle: { color: p.ink },
+      extraCssText: 'max-width: 22rem; white-space: normal;',
+      valueFormatter: (v) => format(v == null ? null : Number(v)),
     },
-    xAxis: {
-      type: 'value',
-      // Without headroom, the longest bar's end-label sits exactly on the
-      // plot edge and gets clipped instead of shown — always leave room.
-      max: (value: { max: number }) => (value.max <= 0 ? 1 : Math.ceil(value.max * 1.15)),
-      // Every bar carries its own value, so an axis would only repeat it.
-      show: false,
-    },
-    yAxis: {
-      type: 'category',
-      data: sorted.map((i) => i.label),
-      axisLabel: { color: palette.ink.secondary, width: 170, overflow: 'truncate', fontSize: 13, interval: 0 },
-      axisLine: { show: false },
-      axisTick: { show: false },
-      splitLine: { show: false },
-    },
-    series: [
-      {
-        type: 'bar',
-        data: sorted.map((i) => i.value),
-        itemStyle: { color, borderRadius: [0, 2, 2, 0] },
-        label: {
-          show: true,
-          position: 'right',
-          color: palette.ink.primary,
-          formatter: (p) => valueFormatter(Number(p.value)),
+  }
+  const splitDim = card.kind === 'compare' ? { field: card.dateField ?? 'created', period: 'year' as const } : card.splitBy
+  const slots = splitDim ? colorSlots(splitDim, segments, ctx) : new Map<string, number>()
+  const colorOf = (key: string, from: Map<string, number>) =>
+    // Two years aren't two categories: this one speaks, last one is the backdrop.
+    card.kind === 'compare' ? (key === segments.at(-1)?.key ? p.accent : p.other)
+    : key === OTHER || key === NONE ? p.other : p.categorical[from.get(key) ?? 0]
+
+  if (shape === 'pie') {
+    const own = colorSlots(card.groupBy!, marks, ctx)
+    return {
+      ...base,
+      tooltip: { ...base.tooltip, trigger: 'item' },
+      legend: {
+        orient: 'vertical', type: card.height ? 'scroll' : 'plain', left: 0, top: 190, itemGap: 8, itemWidth: 12, itemHeight: 12, selectedMode: false,
+        textStyle: { color: p.secondary, fontSize: 13, lineHeight: 14 },
+        formatter: (name) => `${name}  ${format(marks.find((m) => m.label === name)?.value ?? null)}`,
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: [50, 84],
+          center: [90, 90],
+          data: marks.map((m) => ({ name: m.label, value: m.value ?? 0, itemStyle: { color: colorOf(m.key, own) } })),
+          itemStyle: { borderColor: p.surface, borderWidth: 2 },
+          label: { show: false },
         },
-        barMaxWidth: 14,
-      },
-    ],
+      ],
+    }
   }
-}
 
-export function timeSeriesOption(
-  points: { label: string; value: number }[],
-  color: string,
-  kind: 'line' | 'bar',
-  valueFormatter: (v: number) => string,
-  palette: ChartPalette,
-): EChartsOption {
-  const baseAxis = {
-    axisLabel: { color: palette.ink.muted },
-    axisLine: { lineStyle: { color: palette.ink.axis } },
+  const accent = card.groupBy?.field === 'missing' ? p.warning : p.accent
+  const line = shape === 'line' || shape === 'area'
+  const stacked = segments.length > 0 && card.kind !== 'compare' && shape !== 'line' && isAdditive(card.measure ?? { agg: 'count' })
+  const drawn = horizontal ? [...marks].reverse() : marks
+  const categoryAxis = {
+    type: 'category' as const,
+    data: drawn.map((m) => m.label),
+    axisTick: { show: false },
+    axisLine: { show: !horizontal, lineStyle: { color: p.axis }, onZero: true },
+    axisLabel: horizontal
+      ? { color: p.secondary, fontSize: 13, interval: 0, width: 150, overflow: 'truncate' as const }
+      : { color: p.muted, hideOverlap: true },
   }
-  return {
-    grid: { left: 0, right: 72, top: 24, bottom: 8, containLabel: true },
-    tooltip: { trigger: 'axis', valueFormatter: (v) => valueFormatter(Number(v)) },
-    xAxis: {
-      type: 'category',
-      data: points.map((p) => p.label),
-      ...baseAxis,
-      axisLabel: { ...baseAxis.axisLabel, hideOverlap: true },
-    },
-    yAxis: { type: 'value', ...baseAxis, splitLine: { lineStyle: { color: palette.ink.gridline } } },
-    series: [
-      kind === 'line'
-        ? {
-            type: 'line',
-            data: points.map((p) => p.value),
-            color,
-            lineStyle: { width: 2 },
-            symbolSize: 6,
-            showSymbol: points.length < 25,
-            areaStyle: { color, opacity: 0.1 },
-            endLabel: {
-              show: true,
-              formatter: (p) => valueFormatter(Number(p.value)),
-              color: palette.ink.primary,
+  const valueAxis = {
+    type: 'value' as const,
+    // Single bars carry their own value, so an axis would only repeat it.
+    show: !horizontal || segments.length > 0,
+    axisLabel: { color: p.muted, formatter: compact },
+    splitLine: { lineStyle: { color: p.grid } },
+    // Without headroom the label of the longest bar would be cut off.
+    max: (v: { max: number }) => (horizontal && !segments.length && v.max > 0 ? v.max * 1.02 : (null as unknown as number)),
+  }
+  const lineLook = {
+    lineStyle: { width: 2 },
+    symbolSize: 8,
+    showSymbol: marks.length < 25,
+    ...(shape === 'area' && { areaStyle: { opacity: segments.length ? 0.75 : 0.12 } }),
+  }
+  const series = segments.length
+    ? segments.map((s) => ({
+        name: s.label,
+        type: line ? ('line' as const) : ('bar' as const),
+        color: colorOf(s.key, slots),
+        data: drawn.map((m) => m.parts.get(s.key)?.value ?? (line ? 0 : null)),
+        ...(stacked && { stack: 'all' }),
+        ...(line ? lineLook : { barMaxWidth: 22, itemStyle: { borderColor: p.surface, borderWidth: stacked ? 1 : 0 } }),
+      }))
+    : [
+        {
+          name: card.title ?? '',
+          type: line ? ('line' as const) : ('bar' as const),
+          color: accent,
+          data: drawn.map((m) => ({
+            value: m.value,
+            itemStyle: {
+              ...((m.key === OTHER || m.key === NONE) && { color: p.other }),
+              borderRadius: (horizontal
+                ? (m.value ?? 0) < 0 ? [3, 0, 0, 3] : [0, 3, 3, 0]
+                : (m.value ?? 0) < 0 ? [0, 0, 3, 3] : [3, 3, 0, 0]) as [number, number, number, number],
             },
-          }
-        : {
-            type: 'bar',
-            data: points.map((p) => p.value),
-            itemStyle: { color, borderRadius: [2, 2, 0, 0] },
-            barMaxWidth: 24,
-          },
-    ],
-  }
-}
+            // A negative bar points left, so the room to the right of zero is free.
+            ...(horizontal && { label: { position: (m.value ?? 0) < 0 ? ('insideRight' as const) : ('right' as const), ...((m.value ?? 0) < 0 && { align: 'left' as const, distance: -5 }) } }),
+          })),
+          ...(line
+            ? lineLook
+            : { barMaxWidth: horizontal ? 14 : 28, label: { show: horizontal, color: p.ink, formatter: (d: { value?: unknown }) => format(Number(d.value)) } }),
+        },
+      ]
 
-// Pies are an "all slices visible at once" context, so only the first 3
-// categorical slots (validated all-pairs) are used — everything past that
-// folds into "Other" rather than generating an unvalidated 4th+ hue.
-export function pieOptionFromItems(
-  items: { label: string; value: number }[],
-  palette: ChartPalette,
-): EChartsOption {
-  const sorted = [...items].filter((i) => i.value > 0).sort((a, b) => b.value - a.value)
-  const top = sorted.slice(0, 3)
-  const rest = sorted.slice(3)
-  const restSum = rest.reduce((sum, i) => sum + i.value, 0)
-  const data = top.map((i) => ({ name: i.label, value: i.value }))
-  if (restSum > 0) data.push({ name: 'Other', value: restSum })
-  const colors = [
-    ...palette.categorical.slice(0, top.length),
-    ...(restSum > 0 ? [palette.categoricalOther] : []),
-  ]
   return {
-    tooltip: { trigger: 'item' },
-    legend: { bottom: 0, textStyle: { color: palette.ink.secondary } },
-    series: [
-      {
-        type: 'pie',
-        radius: ['45%', '70%'],
-        data,
-        color: colors,
-        itemStyle: { borderColor: palette.surface, borderWidth: 2 },
-        label: { color: palette.ink.secondary, formatter: '{b}: {c}' },
-      },
-    ],
+    ...base,
+    tooltip: { ...base.tooltip, trigger: 'axis', axisPointer: { type: line ? 'line' : 'shadow' } },
+    grid: {
+      left: 8,
+      right: horizontal && !segments.length ? 96 : 12,
+      top: segments.length ? 34 : 10,
+      bottom: 6,
+      containLabel: true,
+    },
+    ...(segments.length && { legend: { type: 'scroll', top: 0, left: 0, textStyle: { color: p.secondary }, pageTextStyle: { color: p.muted }, itemWidth: 12, itemHeight: 12 } }),
+    ...(horizontal ? { xAxis: valueAxis, yAxis: categoryAxis } : { xAxis: categoryAxis, yAxis: valueAxis }),
+    series: series as EChartsOption['series'],
   }
 }
 
-// A stacked bar has every segment visible at once (same as a pie), so the
-// stack dimension is already capped to top-3 + "Other" by computeStackedGroups.
-export function stackedBarOption(
-  data: StackedGroups,
-  valueFormatter: (v: number) => string,
-  palette: ChartPalette,
-): EChartsOption {
-  const hasOther = data.series.some((s) => s.name === 'Other')
-  const namedCount = hasOther ? data.series.length - 1 : data.series.length
-  const seriesColors = [
-    ...palette.categorical.slice(0, namedCount),
-    ...(hasOther ? [palette.categoricalOther] : []),
-  ]
-  return {
-    grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-      valueFormatter: (v) => valueFormatter(Number(v)),
-    },
-    legend: { top: 0, textStyle: { color: palette.ink.secondary } },
-    xAxis: {
-      type: 'category',
-      data: data.categories,
-      axisLabel: {
-        color: palette.ink.muted,
-        rotate: data.categories.length > 6 ? 30 : 0,
-        width: 100,
-        overflow: 'truncate',
-      },
-      axisLine: { lineStyle: { color: palette.ink.axis } },
-    },
-    yAxis: {
-      type: 'value',
-      axisLabel: { color: palette.ink.muted },
-      splitLine: { lineStyle: { color: palette.ink.gridline } },
-    },
-    series: data.series.map((s, i) => ({
-      name: s.name,
-      type: 'bar',
-      stack: 'total',
-      data: s.data,
-      itemStyle: { color: seriesColors[i] },
-    })),
-  }
-}
-
-// GitHub-style contribution calendar over the trailing 12 months of data.
-export function calendarHeatmapOption(
-  points: { date: string; count: number }[],
-  palette: ChartPalette,
-): EChartsOption {
-  const maxDate = points[points.length - 1].date
-  const start = new Date(maxDate)
+export function calendarOption(days: Map<string, number>, dark: boolean, weekStart: number): EChartsOption {
+  const p = paletteFor(dark)
+  const dates = [...days.keys()].sort()
+  const last = dates[dates.length - 1]
+  const start = new Date(`${last}T00:00`)
   start.setDate(start.getDate() - 364)
-  const startDate = start.toISOString().slice(0, 10)
-  const maxCount = Math.max(...points.map((p) => p.count), 1)
-
+  const first = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`
   return {
-    tooltip: { position: 'top' },
-    visualMap: {
-      min: 0,
-      max: maxCount,
-      show: false,
-      inRange: { color: [palette.accentFaint, palette.accent] },
-    },
+    textStyle: { fontFamily: '"Sofia Sans Variable", sans-serif' },
+    tooltip: { confine: true, backgroundColor: p.surface, borderColor: p.axis, textStyle: { color: p.ink } },
+    visualMap: { show: false, min: 0, max: Math.max(1, ...days.values()), inRange: { color: [p.faint, p.accent] } },
     calendar: {
-      top: 24,
-      range: [startDate, maxDate],
-      left: 36,
-      right: 4,
-      cellSize: ['auto', 16],
-      itemStyle: { borderWidth: 2, borderColor: palette.surface, color: palette.ink.gridline },
-      dayLabel: { color: palette.ink.muted, fontSize: 10 },
-      monthLabel: { color: palette.ink.muted, fontSize: 10 },
+      top: 24, left: 36, right: 4, range: [first, last], cellSize: ['auto', 16],
+      itemStyle: { borderWidth: 2, borderColor: p.surface, color: p.grid },
+      dayLabel: { color: p.muted, fontSize: 11, firstDay: weekStart },
+      monthLabel: { color: p.muted, fontSize: 11 },
       yearLabel: { show: false },
       splitLine: { show: false },
     },
-    series: [
-      {
-        type: 'heatmap',
-        coordinateSystem: 'calendar',
-        data: points.map((p) => [p.date, p.count]),
-      },
-    ],
-  }
-}
-
-/** Look shared by every chart; ECharts draws to canvas and can't inherit CSS. */
-function withTheme(option: EChartsOption | null, palette: ChartPalette): EChartsOption | null {
-  if (!option) return null
-  return {
-    ...option,
-    animationDuration: 300,
-    textStyle: { fontFamily: '"Sofia Sans Variable", sans-serif', fontSize: 13 },
-    tooltip: {
-      ...option.tooltip,
-      backgroundColor: palette.surface,
-      borderColor: palette.ink.axis,
-      textStyle: { color: palette.ink.primary },
-    },
-  }
-}
-
-export function buildChartOption(
-  config: ChartConfig,
-  docs: NormalizedDocument[],
-  palette: ChartPalette,
-): EChartsOption | null {
-  return withTheme(buildOption(config, docs, palette), palette)
-}
-
-function buildOption(
-  config: ChartConfig,
-  docs: NormalizedDocument[],
-  palette: ChartPalette,
-): EChartsOption | null {
-  switch (config.kind) {
-    case 'largest-values': {
-      const entries = computeLargestValues(docs, config.fieldId, config.currency, 10)
-      if (entries.length === 0) return null
-      return rankedBarOption(
-        entries.map((e) => ({ label: e.label, value: e.value })),
-        palette.accent,
-        formatAmount,
-        palette,
-      )
-    }
-    case 'currency-distribution': {
-      const dist = computeCurrencyDistribution(docs, config.fieldId)
-      if (dist.length === 0) return null
-      return pieOptionFromItems(
-        dist.map((d) => ({ label: d.currency, value: d.count })),
-        palette,
-      )
-    }
-    case 'added-over-time': {
-      const points = computeAddedOverTime(docs)
-      return timeSeriesOption(
-        points.map((p) => ({ label: p.label, value: p.count })),
-        palette.accent,
-        'bar',
-        formatCount,
-        palette,
-      )
-    }
-    case 'missing-fields': {
-      const reasons = computeMissingFields(docs)
-      if (reasons.length === 0) return null
-      return rankedBarOption(
-        reasons.map((r) => ({ label: r.label, value: r.count })),
-        palette.warning,
-        formatCount,
-        palette,
-      )
-    }
-    case 'grouped': {
-      const metric = config.metric
-      const isSum = metric.kind === 'sum'
-      const groups = computeGroups(
-        docs,
-        config.dimension,
-        metric.kind === 'sum' ? { fieldId: metric.fieldId, currency: metric.currency } : undefined,
-      )
-      const valueFormatter = isSum ? formatAmount : formatCount
-      const isMonthly = config.dimension.kind === 'builtin' && config.dimension.key === 'month'
-      const ordered =
-        config.visual === 'line' && isMonthly
-          ? fillMonths(new Map(groups.map((g) => [g.key, g])), (key, label) => ({ key, label, count: 0, sum: 0 }))
-          : groups
-      const items = ordered.map((g) => ({ label: g.label, value: isSum ? g.sum : g.count }))
-
-      if (config.visual === 'pie') {
-        return pieOptionFromItems(items, palette)
-      }
-      if (config.visual === 'line') {
-        return timeSeriesOption(items, palette.accent, 'line', valueFormatter, palette)
-      }
-      const limited = items
-        .filter((i) => i.value > 0)
-        .sort((a, b) => b.value - a.value)
-        .slice(0, config.limit ?? 10)
-      return rankedBarOption(limited, palette.accent, valueFormatter, palette)
-    }
-    case 'stacked-bar': {
-      const metric = config.metric
-      const isSum = metric.kind === 'sum'
-      const data = computeStackedGroups(
-        docs,
-        config.primary,
-        config.stack,
-        isSum ? { fieldId: metric.fieldId, currency: metric.currency } : undefined,
-      )
-      if (data.categories.length === 0) return null
-      return stackedBarOption(data, isSum ? formatAmount : formatCount, palette)
-    }
-    case 'activity-calendar': {
-      const points = computeDailyActivity(docs, config.field)
-      if (points.length === 0) return null
-      return calendarHeatmapOption(points, palette)
-    }
+    series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: dates.map((d) => [d, days.get(d)!]) }],
   }
 }

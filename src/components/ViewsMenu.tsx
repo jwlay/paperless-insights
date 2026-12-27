@@ -1,167 +1,159 @@
 import { useState } from 'react'
-import { X } from 'lucide-react'
+import { ArrowUp, Check as CheckIcon, ChevronDown, Copy, Trash2 } from 'lucide-react'
+import { Check, Field } from '@/components/form'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useArchiveContext, type BuiltInViewId } from '@/context/ArchiveContext'
+import { Input } from '@/components/ui/input'
+import { useApp } from '@/context/AppContext'
+import type { View } from '@/core/schema'
+import { builtInFilter } from '@/core/settings'
 import { newId } from '@/lib/utils'
-import { addSavedView, removeSavedView, type SavedView } from '@/grid/savedViews'
 
-const BUILT_IN_VIEWS: { id: BuiltInViewId; label: string }[] = [
-  { id: 'all', label: 'All documents' },
+const BUILT_IN = [
   { id: 'last30', label: 'Added in the last 30 days' },
   { id: 'inbox', label: 'In the inbox' },
   { id: 'missing', label: 'Missing metadata' },
 ]
 
-export function ViewsMenu({
-  savedViews,
-  onSavedViewsChange,
-}: {
-  savedViews: SavedView[]
-  onSavedViewsChange: (views: SavedView[]) => void
-}) {
-  const { documents, gridApiRef, search, setSearch, range, setRange, view, setView, clearFilters } =
-    useArchiveContext()
-  const hasInbox = documents.some((doc) => doc.tags.some((tag) => tag.isInbox))
-  const [open, setOpen] = useState(false)
-  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
-  const [newViewName, setNewViewName] = useState('')
+function SaveDialog({ onClose }: { onClose: () => void }) {
+  const { url, setUrl, sort, columns, settings, updateSettings } = useApp()
+  const [name, setName] = useState('')
+  const [keepColumns, setKeepColumns] = useState(false)
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="text-lg">Save as view</DialogTitle>
+          <DialogDescription>Keeps the current filters, search and sorting. Cards on a dashboard can use it too.</DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const view: View = {
+              id: newId(), name: name.trim(), filter: url.filter,
+              ...(url.search && { search: url.search }),
+              ...(sort?.length && { sort }),
+              ...(keepColumns && { columns }),
+            }
+            updateSettings({ views: [...(settings.views ?? []), view] })
+            setUrl({ view: view.id })
+            onClose()
+          }}
+        >
+          <Field label="Name">{(id) => <Input id={id} className="bg-card" value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+          <Check label="Keep its own table columns" checked={keepColumns} onChange={setKeepColumns} />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={!name.trim()}>Save view</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
-  function applyBuiltIn(id: BuiltInViewId) {
-    clearFilters()
-    setView(id)
-  }
+function ManageDialog({ onClose }: { onClose: () => void }) {
+  const { settings, updateSettings } = useApp()
+  const views = settings.views ?? []
+  const save = (next: View[], undoText?: string) => updateSettings({ views: next }, undoText)
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="text-lg">Manage views</DialogTitle>
+          <DialogDescription>Change a name by typing. Everything is saved at once.</DialogDescription>
+        </DialogHeader>
+        {views.length === 0 && <p className="text-sm">There are no saved views.</p>}
+        <ul className="space-y-2">
+          {views.map((view, i) => (
+            <li key={view.id} className="flex items-center gap-1">
+              <Input
+                aria-label={`Name of view ${view.name}`}
+                className="bg-card"
+                defaultValue={view.name}
+                onBlur={(e) => {
+                  const name = e.target.value.trim()
+                  if (!name) e.target.value = view.name
+                  else if (name !== view.name) save(views.map((v) => (v.id === view.id ? { ...v, name } : v)))
+                }}
+              />
+              <Button variant="ghost" size="icon" aria-label={`Move ${view.name} up`} disabled={i === 0} onClick={() => save(views.toSpliced(i - 1, 2, view, views[i - 1]))}>
+                <ArrowUp />
+              </Button>
+              <Button variant="ghost" size="icon" aria-label={`Duplicate ${view.name}`} onClick={() => save(views.toSpliced(i + 1, 0, { ...view, id: newId(), name: `${view.name} (copy)` }))}>
+                <Copy />
+              </Button>
+              <Button variant="ghost" size="icon" aria-label={`Delete ${view.name}`} onClick={() => save(views.filter((v) => v.id !== view.id), `Deleted view “${view.name}”`)}>
+                <Trash2 />
+              </Button>
+            </li>
+          ))}
+        </ul>
+        <Button className="justify-self-end" onClick={onClose}>Done</Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
-  function applySavedView(view: SavedView) {
-    setView(view.builtInView ?? 'all')
-    setRange(view.range ?? null)
-    setSearch(view.quickFilterText)
-    gridApiRef.current?.setFilterModel(view.filterModel)
-    gridApiRef.current?.applyColumnState({
-      state: view.sortModel,
-      defaultState: { sort: null },
-    })
-    setOpen(false)
-  }
-
-  function saveCurrentView() {
-    const name = newViewName.trim()
-    const api = gridApiRef.current
-    if (!name || !api) return
-
-    const filterModel = api.getFilterModel()
-    const sortModel = api
-      .getColumnState()
-      .filter((state) => state.sort != null)
-      .map((state) => ({ colId: state.colId, sort: state.sort as 'asc' | 'desc' }))
-
-    const saved: SavedView = {
-      id: newId(),
-      name,
-      filterModel,
-      sortModel,
-      quickFilterText: search,
-      range,
-      builtInView: view,
-    }
-    onSavedViewsChange(addSavedView(saved))
-    setNewViewName('')
-    setSaveDialogOpen(false)
-  }
+export function ViewsMenu() {
+  const { catalog, settings, updateSettings, url, setUrl, clearFilters, view, applyView, sort } = useApp()
+  const [dialog, setDialog] = useState<'save' | 'manage' | null>(null)
+  const views = settings.views ?? []
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
+  const modified = view !== undefined && !(same(view.filter, url.filter) && (view.search ?? '') === url.search && same(view.sort, sort))
+  const hasInbox = catalog.tags.some((t) => t.isInbox)
 
   return (
     <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline">Views</Button>
+          <Button variant="outline" className="max-w-64">
+            <span className="truncate">{view ? `View: ${view.name}${modified ? ' (changed)' : ''}` : 'Views'}</span>
+            <ChevronDown />
+          </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-64">
-                    {BUILT_IN_VIEWS.filter((v) => v.id !== 'inbox' || hasInbox).map((v) => (
-            <DropdownMenuItem key={v.id} onSelect={() => applyBuiltIn(v.id)}>
+        <DropdownMenuContent align="start" className="w-72">
+          <DropdownMenuItem onSelect={clearFilters}>All documents</DropdownMenuItem>
+          {BUILT_IN.filter((v) => v.id !== 'inbox' || hasInbox).map((v) => (
+            <DropdownMenuItem key={v.id} onSelect={() => setUrl({ filter: builtInFilter(v.id, catalog), search: '', view: undefined })}>
               {v.label}
             </DropdownMenuItem>
           ))}
-          {savedViews.length > 0 && (
+          {views.length > 0 && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Saved views</DropdownMenuLabel>
-              {savedViews.map((view) => (
-                <div
-                  key={view.id}
-                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm hover:bg-accent hover:text-accent-foreground"
-                >
-                  <button
-                    type="button"
-                    className="flex-1 truncate text-left"
-                    onClick={() => applySavedView(view)}
-                  >
-                    {view.name}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete view ${view.name}`}
-                    className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
-                    onClick={() => onSavedViewsChange(removeSavedView(view.id))}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+              {views.map((v) => (
+                <DropdownMenuItem key={v.id} onSelect={() => applyView(v)}>
+                  <span className="min-w-0 flex-1 truncate">{v.name}</span>
+                  {v.id === view?.id && <CheckIcon aria-label="Active" />}
+                </DropdownMenuItem>
               ))}
             </>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={(e) => {
-              e.preventDefault()
-              setOpen(false)
-              setSaveDialogOpen(true)
-            }}
-          >
-            Save current view…
-          </DropdownMenuItem>
+          {modified && (
+            <DropdownMenuItem
+              onSelect={() =>
+                updateSettings(
+                  { views: views.map((v) => (v.id === view.id ? { id: v.id, name: v.name, filter: url.filter, ...(url.search && { search: url.search }), ...(sort?.length && { sort }), ...(v.columns && { columns: v.columns }) } : v)) },
+                  `Updated view “${view.name}”`,
+                )
+              }
+            >
+              Save changes to “{view.name}”
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => setDialog('save')}>Save as new view…</DropdownMenuItem>
+          {views.length > 0 && <DropdownMenuItem onSelect={() => setDialog('manage')}>Manage views…</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
-
-      <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Save current view</DialogTitle>
-            <DialogDescription>
-              Keeps the current filters, dates, sort order and search so you can switch back to them.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            value={newViewName}
-            onChange={(e) => setNewViewName(e.target.value)}
-            aria-label="View name"
-            placeholder="e.g. Tax receipts 2026"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') saveCurrentView()
-            }}
-          />
-          <DialogFooter>
-            <Button onClick={saveCurrentView} disabled={!newViewName.trim()}>
-              Save view
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {dialog === 'save' && <SaveDialog onClose={() => setDialog(null)} />}
+      {dialog === 'manage' && <ManageDialog onClose={() => setDialog(null)} />}
     </>
   )
 }

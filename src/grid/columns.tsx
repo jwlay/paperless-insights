@@ -1,43 +1,90 @@
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
-import type { DocumentTag, NormalizedDocument } from '@/models/document'
 import { ExternalLink } from 'lucide-react'
 import { TagPill } from '@/components/TagPill'
-import { formatAmount, formatDate } from '@/lib/format'
-import { isNumericDataType, type CustomFieldDef } from '@/parsing/customFields'
+import type { Sort } from '@/context/AppContext'
+import { dateOf, displayValue, customValue, isEmpty, numberOf, textOf, type Catalog, type Field } from '@/core/catalog'
+import type { Csv } from '@/core/csv'
+import type { Columns } from '@/core/schema'
+import { formatDate, formatMoney, formatNumber } from '@/lib/format'
+import type { NormalizedDocument } from '@/models/document'
 
-export function getColId(col: ColDef<NormalizedDocument>): string | undefined {
-  return col.colId ?? (typeof col.field === 'string' ? col.field : undefined)
+const MAX_CUSTOM_COLUMNS = 4
+const HIDDEN = new Set(['fileName', 'added', 'modified', 'missing'])
+const SIZES: Record<string, Partial<ColDef<NormalizedDocument>>> = {
+  title: { flex: 3, minWidth: 260 },
+  correspondent: { flex: 1, minWidth: 160 },
+  tags: { flex: 1, minWidth: 180 },
+  pageCount: { width: 90 },
 }
 
-// AG Grid calls this from valueFormatter, getQuickFilterText, and
-// filterValueGetter, and doesn't consistently pass the raw array in every
-// case — sometimes it's already-formatted text from a prior pass. Handle
-// both rather than relying on which one it happens to be.
-export function tagsAsText(tags: DocumentTag[] | string | null | undefined): string {
-  if (typeof tags === 'string') return tags
-  return tags?.map((tag) => tag.name).join(', ') ?? ''
+/** Text a document has in a field, for the table, sorting and CSV. */
+export function cellText(doc: NormalizedDocument, field: Field, hiddenTags: Set<string>): string {
+  switch (field.ref) {
+    case 'tags':
+      return doc.tags.filter((t) => !hiddenTags.has(String(t.id))).map((t) => t.name).join(', ')
+    case 'correspondent':
+    case 'documentType':
+    case 'storagePath':
+      return doc[field.ref] ?? ''
+    case 'missing':
+      return doc.gaps.map((ref) => field.options.find((o) => o.id === ref)?.label ?? ref).join(', ')
+  }
+  const custom = customValue(doc, field.ref)
+  return custom ? displayValue(custom) : (textOf(doc, field.ref) ?? '')
 }
 
-function TagsCellRenderer(params: ICellRendererParams<NormalizedDocument, DocumentTag[]>) {
-  const tags = params.value ?? []
-  if (tags.length === 0) return null
+/** Every field in the order and visibility the settings ask for. */
+export function arrangeColumns(catalog: Catalog, docs: NormalizedDocument[], columns: Columns): { field: Field; visible: boolean }[] {
+  const filled = new Map(catalog.fields.map((f) => [f.ref, docs.reduce((n, d) => n + Number(!isEmpty(d, f)), 0)]))
+  // Custom fields come after what every archive has, most used first.
+  const builtIn = ['created', 'title', 'correspondent', 'tags', 'documentType', 'storagePath', 'pageCount', 'fileName', 'added', 'modified', 'missing']
+  const custom = catalog.fields
+    .filter((f) => f.ref.startsWith('cf:'))
+    .sort((a, b) => filled.get(b.ref)! - filled.get(a.ref)!)
+    .map((f) => f.ref)
+  const standard = [...builtIn, ...custom]
+  const wanted = columns.order?.filter((ref) => catalog.byRef.has(ref)) ?? []
+  const order = [...wanted, ...standard.filter((ref) => !wanted.includes(ref))]
+  return order.map((ref) => ({
+    field: catalog.byRef.get(ref)!,
+    visible:
+      columns.visible?.[ref] ??
+      (filled.get(ref)! > 0 && !HIDDEN.has(ref) && (!ref.startsWith('cf:') || custom.indexOf(ref) < MAX_CUSTOM_COLUMNS)),
+  }))
+}
+
+function TagsCell({ data, column, context }: ICellRendererParams<NormalizedDocument>) {
+  if (!data) return null
+  const { hiddenTags } = context as { hiddenTags: Set<string> }
+  const tags = data.tags.filter((t) => !hiddenTags.has(String(t.id)))
+  // ponytail: text width is estimated; measure it if labels get cut in practice.
+  let room = (column?.getActualWidth() ?? 180) - 60
+  const shown = tags.filter((tag, i) => {
+    room -= tag.name.length * 6.5 + 20
+    return room > 0 || i === 0
+  })
+  const rest = tags.slice(shown.length)
   return (
-    <div className="flex h-full items-center gap-1 overflow-hidden">
-      {tags.map((tag) => (
-        <TagPill key={tag.id} tag={tag} />
-      ))}
+    <div className="flex h-full items-center gap-1 overflow-hidden" title={tags.map((t) => t.name).join(', ')}>
+      {shown.map((tag) => <TagPill key={tag.id} tag={tag} />)}
+      {rest.length > 0 && (
+        <span className="text-xs font-semibold">
+          <span aria-hidden="true">+{rest.length}</span>
+          <span className="sr-only">{rest.map((t) => t.name).join(', ')}</span>
+        </span>
+      )}
     </div>
   )
 }
 
-function OpenLinkCellRenderer(params: ICellRendererParams<NormalizedDocument, string>) {
-  if (!params.value) return null
+function OpenLinkCell({ data }: ICellRendererParams<NormalizedDocument>) {
+  if (!data) return null
   return (
     <a
-      href={params.value}
+      href={data.paperlessUrl}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={`Open ${params.data?.title ?? 'document'} in Paperless`}
+      aria-label={`Open ${data.title} in Paperless`}
       title="Open in Paperless"
       className="flex h-full items-center justify-center text-primary"
     >
@@ -46,97 +93,73 @@ function OpenLinkCellRenderer(params: ICellRendererParams<NormalizedDocument, st
   )
 }
 
-// One column per custom field actually defined in Paperless — sorting/filtering
-// operate on a type-appropriate raw value (number for monetary/integer/float,
-// display text otherwise), while the cell always shows the parsed display text
-// (e.g. "USD 25.11", "Yes"/"No", a resolved select option).
-function customFieldColumn(def: CustomFieldDef): ColDef<NormalizedDocument> {
-  const numeric = isNumericDataType(def.dataType)
-  const find = (doc?: NormalizedDocument) => doc?.customFields.find((c) => c.fieldId === def.id)
-  return {
-    colId: `customField:${def.id}`,
-    headerName: def.name,
-    // Fixed, because a mostly empty column gives AG Grid nothing to infer from.
-    cellDataType: numeric ? 'number' : def.dataType === 'date' ? 'dateString' : 'text',
-    valueGetter: (params) => {
-      const cf = find(params.data)
-      if (numeric) return cf?.numericValue ?? null
-      return (def.dataType === 'date' ? cf?.raw : cf?.display) ?? null
-    },
-    valueFormatter: (params) => {
-      const cf = find(params.data)
-      if (def.dataType === 'monetary' && cf?.numericValue != null) {
-        return [cf.currency, formatAmount(cf.numericValue)].filter(Boolean).join(' ')
-      }
-      return cf?.display ?? ''
-    },
-    filter: numeric ? 'agNumberColumnFilter' : def.dataType === 'date' ? 'agDateColumnFilter' : 'agTextColumnFilter',
-    type: numeric ? 'rightAligned' : undefined,
-    minWidth: 130,
-  }
-}
+const DEFAULT_SORT: Sort = [{ colId: 'created', sort: 'desc' }]
 
-const MAX_CUSTOM_COLUMNS = 4
-
-/**
- * Which columns to leave out until asked for: those this archive never fills,
- * and all but its most used custom fields.
- */
-export function defaultHiddenColumns(docs: NormalizedDocument[], defs: CustomFieldDef[]): Set<string> {
-  const hidden = new Set(['originalFileName'])
-  for (const key of ['correspondent', 'documentType', 'storagePath', 'pageCount'] as const) {
-    if (!docs.some((doc) => doc[key] != null)) hidden.add(key)
-  }
-  if (!docs.some((doc) => doc.tags.length > 0)) hidden.add('tags')
-
-  const uses = new Map<number, number>()
-  for (const doc of docs) {
-    for (const cf of doc.customFields) {
-      if (cf.display != null) uses.set(cf.fieldId, (uses.get(cf.fieldId) ?? 0) + 1)
+export function buildColumnDefs(arranged: { field: Field; visible: boolean }[], columns: Columns, sort: Sort = DEFAULT_SORT): ColDef<NormalizedDocument>[] {
+  const defs = arranged.map(({ field, visible }): ColDef<NormalizedDocument> => {
+    const { ref, type } = field
+    const sorted = sort.findIndex((s) => s.colId === ref)
+    const width = columns.widths?.[ref]
+    const numeric = type === 'money' || type === 'number'
+    return {
+      colId: ref,
+      headerName: field.label,
+      hide: !visible,
+      ...(width ? { width } : (SIZES[ref] ?? { width: 140 })),
+      sort: sorted < 0 ? null : sort[sorted].sort,
+      sortIndex: sorted < 0 ? null : sorted,
+      // Fixed, because a mostly empty column gives AG Grid nothing to infer from.
+      cellDataType: false,
+      ...(numeric && { type: 'rightAligned' }),
+      ...(ref === 'tags' && { cellRenderer: TagsCell }),
+      valueGetter: ({ data, context }) => {
+        if (!data) return null
+        if (numeric) return numberOf(data, ref)?.value ?? null
+        if (type === 'date') return dateOf(data, ref)
+        return cellText(data, field, context.hiddenTags) || null
+      },
+      valueFormatter: ({ data, value }) => {
+        if (value == null || !data) return ''
+        if (type === 'date') return formatDate(value)
+        if (type === 'money') return formatMoney(value, numberOf(data, ref)?.currency ?? null)
+        return type === 'number' ? formatNumber(value) : String(value)
+      },
+      ...(!numeric && type !== 'date' && { comparator: (a: string | null, b: string | null) => (a ?? '').localeCompare(b ?? '', undefined, { numeric: true }) }),
     }
-  }
-  const shown = new Set(
-    [...uses].sort((a, b) => b[1] - a[1]).slice(0, MAX_CUSTOM_COLUMNS).map(([id]) => id),
-  )
-  for (const def of defs) if (!shown.has(def.id)) hidden.add(`customField:${def.id}`)
-  return hidden
+  })
+  return [
+    ...defs,
+    { colId: 'open', headerName: '', headerComponentParams: {}, cellRenderer: OpenLinkCell, sortable: false, resizable: false, suppressMovable: true, width: 56 },
+  ]
 }
 
-export function buildDocumentColumnDefs(customFieldDefs: CustomFieldDef[]): ColDef<NormalizedDocument>[] {
+/** The same order the table has, for the phone's list. */
+export function sortDocuments(docs: NormalizedDocument[], catalog: Catalog, sort: Sort = DEFAULT_SORT): NormalizedDocument[] {
+  const { colId, sort: direction } = sort[0] ?? DEFAULT_SORT[0]
+  const field = catalog.byRef.get(colId)
+  if (!field) return docs
+  const none = new Set<string>()
+  const key = (d: NormalizedDocument) =>
+    field.type === 'date' ? (dateOf(d, colId) ?? '') : field.type === 'money' || field.type === 'number' ? (numberOf(d, colId)?.value ?? -Infinity) : cellText(d, field, none)
+  const keyed = docs.map((doc) => ({ doc, k: key(doc) }))
+  keyed.sort((a, b) => (typeof a.k === 'string' && typeof b.k === 'string' ? a.k.localeCompare(b.k) : a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
+  if (direction === 'desc') keyed.reverse()
+  return keyed.map((x) => x.doc)
+}
+
+/** Plain numbers with the currency beside them, ISO dates, and the way back to Paperless. */
+export function documentRows(docs: NormalizedDocument[], fields: Field[], hiddenTags: Set<string>): Csv {
   return [
-    { field: 'createdDate', headerName: 'Date', sort: 'desc', filter: 'agDateColumnFilter', cellDataType: 'dateString', valueFormatter: (params) => formatDate(params.value), width: 130 },
-    { field: 'title', headerName: 'Title', flex: 3, minWidth: 300 },
-    { field: 'correspondent', headerName: 'Correspondent', flex: 1, minWidth: 160 },
-    {
-      field: 'tags',
-      headerName: 'Tags',
-      cellRenderer: TagsCellRenderer,
-      // Explicit, rather than leaving AG Grid to infer one for CSV export /
-      // quick filter — an inferred formatter for an array-of-objects column
-      // was crashing (AG Grid warning #48) as soon as the quick filter ran.
-      valueFormatter: (params) => tagsAsText(params.value),
-      getQuickFilterText: (params) => tagsAsText(params.value),
-      filter: 'agTextColumnFilter',
-      filterValueGetter: (params) => tagsAsText(params.data?.tags),
-      flex: 1,
-      minWidth: 180,
-    },
-    { field: 'documentType', headerName: 'Type', flex: 1, minWidth: 150 },
-    { field: 'storagePath', headerName: 'Storage path', flex: 1, minWidth: 130 },
-    { field: 'pageCount', headerName: 'Pages', width: 90 },
-    { field: 'originalFileName', headerName: 'File name', flex: 1, minWidth: 200 },
-    // Custom fields vary per Paperless instance, so they go after the
-    // metadata every user has, not sandwiched in the middle pushing
-    // universal columns further right the more custom fields someone has.
-    ...customFieldDefs.map(customFieldColumn),
-    {
-      field: 'paperlessUrl',
-      headerName: '',
-      cellRenderer: OpenLinkCellRenderer,
-      sortable: false,
-      filter: false,
-      resizable: false,
-      width: 56,
-    },
+    ['Document ID', ...fields.flatMap((f) => (f.type === 'money' ? [f.label, `${f.label} currency`] : [f.label])), 'Link'],
+    ...docs.map((doc) => [
+      doc.id,
+      ...fields.flatMap((f) => {
+        const amount = f.type === 'money' || f.type === 'number' ? numberOf(doc, f.ref) : null
+        if (f.type === 'money') return [amount?.value, amount?.currency]
+        if (f.type === 'number') return [amount?.value]
+        return [f.type === 'date' ? dateOf(doc, f.ref) : cellText(doc, f, hiddenTags)]
+      }),
+      doc.paperlessUrl,
+    ]),
   ]
 }

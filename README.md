@@ -18,43 +18,71 @@ capability among general-purpose ones, not the app's whole premise.
 app and passes read-only requests on to your Paperless instance. Nothing is
 sent anywhere else.
 
+> [!WARNING]
+> **With `PAPERLESS_API_TOKEN` set, anyone who can reach the container can read
+> the metadata, text and previews of all your documents without signing in.**
+> Leave it unset and sign in instead, or put a login (Authelia, Authentik,
+> tinyauth, ...) in front of the container and use the token of a Paperless user
+> who may only view. See [Skipping the sign-in](#skipping-the-sign-in).
+
 ## Features
+
+**Finding documents**
 
 - **The archive edge**: a strip showing every document by month, like looking at
   a stack of paper from the side. Drag across it, or pick a year, to filter
-  everything below. Searching lights up where the matches are
-- Full document grid with sorting, column filters, search and CSV export. Click
-  a row for all its metadata and a preview of the first page
-- **Every custom field you've defined in Paperless becomes its own grid column**
-  automatically. Columns your archive never fills start hidden, as do all but
-  the four most used custom fields; the Columns menu remembers your changes
-- Views for recent additions, the inbox and missing metadata, plus **saved
-  views** that keep your filters, dates, sort order and search under a name
-- Missing metadata means a document without a correspondent or type (if your
-  archive uses them at all), or with a custom field attached but left empty
-- Totals per monetary field and currency, always for the documents shown
-- A Dashboard (charts via [Apache ECharts](https://echarts.apache.org/)) that
-  follows the same filters, with the latest documents shown as page previews.
-  The default charts are chosen from the metadata your archive actually uses
-- **Dashboard charts are fully customizable, editable, and reorderable**: add
-  a chart by picking what to group by (any built-in field — correspondent,
-  tag, document type, storage path, year, month — or any custom field you've
-  defined), what to measure (document count, or the sum of any numeric
-  custom field), and a visual — bar, line, pie, a two-dimension stacked bar,
-  or a GitHub-style activity calendar heatmap. A live chart preview and a
-  plain-English summary sentence show exactly what you're about to get
-  before you add it. Existing charts can be edited (same dialog, pre-filled)
-  or reordered, not just added/removed
-- Tag pills rendered with their actual Paperless colors
-- Preserves original currencies — no forced conversion; any chart or total
-  based on a monetary field is scoped to one currency at a time
-- Dark mode, following your OS/browser preference automatically
+- One set of filters above both tabs: any field, tags and options picked from
+  lists with counts, alternatives with "or", exact days or periods such as "this
+  year". Filters are part of the address, so reload, back and bookmarks work
+- **Saved views** keep filters, search, sorting and, if you like, columns
+- A table with a column for every custom field, totals per currency for
+  everything or for the rows you tick, and a CSV export with plain numbers. On a
+  phone it becomes a list
+- A click opens all metadata and the first page. Related documents, senders,
+  tags and categories in there can be clicked too
+
+**Dashboards**
+
+- Several dashboards, each with its own cards and, if you like, its own filter.
+  The first ones are chosen from the metadata your archive actually uses
+- Cards: bars, lines, areas and pies, a single number compared with the previous
+  period, pivot tables, this year against last year, largest documents, lists,
+  an activity calendar, recurring costs, metadata quality, and text
+- Group by any field, by day, week, month, quarter or year, by ranges of a
+  number, or by a **tag set** you define. Split by a second one
+- **Every number opens the documents behind it**, "Other" and "No value"
+  included. Every chart can be shown as a table and exported as CSV or image
+
+**Honest totals**
+
+- Different currencies are never added up. Show the most common one, each one
+  separately, or convert with exchange rates you enter
+- What a number leaves out is written next to it: documents without a value, in
+  another currency, without a rate, or excluded by you
+- Leave copies out of all totals, and count linked documents (an invoice, its
+  receipt, its reminder) only once
+- A report of the current selection to print or save as PDF
+
+Nothing about your archive is built in: no field, tag, category or currency is
+assumed to exist.
+
+## Try it without your documents
+
+```bash
+npm install
+npm run demo
+```
+
+opens an invented archive at `http://localhost:9100`.
 
 ## Local development
 
 ```bash
 npm install
 npm run dev
+npm test            # calculations, on an invented archive
+npx playwright install chromium-headless-shell   # once
+npm run test:e2e    # the app in a browser, including accessibility
 ```
 
 The dev server talks to Paperless straight from the browser, so add
@@ -84,15 +112,68 @@ your profile from the user menu in Paperless and copy it from there.
 
 With `PAPERLESS_API_TOKEN` set, the container signs in by itself. The token is
 never sent to the browser, but **everyone who can open Paperless Insights can
-then read the documents' metadata, previews and text**. Only use this behind
-your own sign-in (Authelia, Authentik, tinyauth, ...) or on a private network,
-preferably with the token of a Paperless user that has view permissions only.
+then read the documents' metadata, previews and text**, with no sign-in of their
+own. Only use this behind your own login or on a network where everyone may read
+everything, and use the token of a Paperless user that has view permissions only.
+
+### Sharing a setup
+
+Dashboards, views, columns, rules and currencies are kept in the browser.
+Settings, *Export and import* writes them to one JSON file, which any other
+browser can load after showing what would change. The file refers to fields and
+tags by name, holds no documents and never contains a token.
+
+To give every browser the same starting point, mount that file as
+`/config/insights.json`:
+
+```yaml
+    volumes:
+      - ./config:/config:ro
+```
+
+- A person's own changes win over the mounted file, which wins over the defaults
+- That goes setting by setting: whoever changes one dashboard keeps their own
+  set of dashboards, but still gets new views from the file
+- *Reset* returns to the mounted file
+- Names not found in Paperless are listed when the app opens, the rest still works
+- Everyone who can reach the container can read this file, signed in or not
+
+The format is described by [docs/insights.schema.json](docs/insights.schema.json),
+which editors use for completion and checking. A short example:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/jwlay/paperless-insights/main/docs/insights.schema.json",
+  "version": 1,
+  "baseCurrency": "EUR",
+  "rates": [{ "currency": "USD", "period": "2025", "rate": 0.89 }],
+  "excluded": [{ "field": "Tags", "op": "anyOf", "values": ["Copy"] }],
+  "tagSets": [{ "name": "Topics", "tags": ["House", "Car", "Health"] }],
+  "requiredMetadata": [
+    { "when": [{ "field": "Type", "op": "anyOf", "values": ["Invoice"] }], "fields": ["Amount"] }
+  ],
+  "dashboards": [
+    {
+      "name": "Spending",
+      "cards": [
+        {
+          "kind": "chart",
+          "title": "By topic",
+          "groupBy": { "field": "set:Topics" },
+          "measure": { "agg": "sum", "field": "Amount" }
+        }
+      ]
+    }
+  ]
+}
+```
 
 ### What the container passes on
 
 GET requests for documents, correspondents, types, storage paths, tags, custom
 fields and thumbnails, and Paperless's sign-in endpoint. Everything else is
 refused, so the app cannot change anything in Paperless.
+[docker/test-proxy.sh](docker/test-proxy.sh) checks this against a running container.
 
 ### Without PAPERLESS_URL
 
@@ -114,21 +195,10 @@ The app says what went wrong. The usual causes:
 
 ### Custom fields
 
-No setup is required to get custom fields into the grid — every field
-defined in Paperless (Settings → Custom Fields) shows up automatically as a
-column, filterable and sortable like any other.
-
-If you want currency-aware totals and money-flavored dashboard charts, create
-a custom field with **type "Monetary"** (call it anything — "Total Amount",
-"Invoice Amount", whatever). The app detects it **by its type**, not by name
-or a hardcoded ID, so you can rename or add more than one. Populate it on
-your documents with the amount, e.g. `25.11 USD` — Paperless stores this as a
-currency + number pair (`USD25.11`), which is what this app parses. Fill it
-in manually per document, or automate it with a Paperless workflow/
-consumption template.
-
-Other field types are handled too: boolean fields show as Yes/No, select
-fields resolve to their option label, dates and text are shown as-is.
+Every field defined in Paperless shows up by itself as a column, a filter and
+something to group by. For totals and money charts, use a field of the type
+"Monetary". It is recognised by its type, so it can have any name and there can
+be several.
 
 ## Docker deployment
 
@@ -187,15 +257,19 @@ reverse proxy config in front works just as well.
 
 ```
 src/
-  api/          Paperless REST client + pagination + TanStack Query hooks
-  models/       Normalized document model (every custom field parsed generically)
-  parsing/      Per-data-type custom field parsing (monetary/integer/boolean/select/...)
-  components/   Shared UI (sign-in, archive edge, grid, document panel, menus)
-  grid/         AG Grid column definitions (one per custom field, built dynamically), cell renderers, saved-views storage
-  dashboard/    Grouping/aggregation, chart config + option builders, ECharts wrapper
-  pages/        Top-level pages (Dashboard)
-  context/      Filters and selection shared by the overview, grid and Dashboard
-  lib/          Connection and sign-in, formatting, shadcn utils
+  api/          Paperless REST client, pagination, loading the archive
+  models/       Normalized document model
+  parsing/      Custom field values by data type
+  core/         Everything that calculates, without any interface: filters,
+                totals, grouping, metadata quality, settings and their schema
+  context/      Settings, filters and selection shared by the whole app
+  components/   Sign-in, archive edge, filter bar, table, document panel, dialogs
+  dashboard/    Cards, their dialog, and chart drawing with ECharts
+  grid/         Table columns
+  pages/        The dashboard page
+  lib/          Connection and sign-in, formatting
+e2e/            Browser tests and the invented archive they use
+docker/         Container configuration and its test
 ```
 
 ## Tech stack
@@ -206,13 +280,11 @@ Paperless instance or custom field.
 
 ## Limitations
 
-- AG Grid Community doesn't include row grouping, pivoting, or Integrated
-  Charts (all Enterprise-only) — the Dashboard tab's grouping/charts are
-  computed client-side in plain TypeScript and rendered with ECharts, not
-  native AG Grid features.
-- No cross-currency conversion; any chart or total based on a monetary field
-  is scoped to one currency, and only counts documents with a value in that
-  currency for that field.
-- Saved views capture dates, column filters, sort and search text, not a full custom query builder.
-- Possible duplicates are not shown: Paperless only reports them for one
-  document at a time, not in its document list.
+- The interface is in English. Dates, numbers and the first day of the week
+  follow the browser or your choice in the settings.
+- Search covers titles, metadata and custom fields, not the text inside documents.
+- Exchange rates are entered by hand.
+- Setups are kept per browser. The app cannot write to the mounted file, so
+  sharing a change means exporting it and replacing that file.
+- Possible duplicates and recurring costs are recognised from metadata, so treat
+  them as hints.

@@ -16,6 +16,10 @@ services:
       PAPERLESS_TLS_VERIFY: ${PAPERLESS_TLS_VERIFY:-true}
     ports:
       - "8080:80"
+    # Optional: a setup every browser starts from (Settings, Export and import).
+    # Mount the folder rather than the file, so replacing it takes effect.
+    # volumes:
+    #   - ./config:/config:ro
 
     # --- Example: Traefik reverse proxy, optionally behind an auth middleware
     #     (Authelia, Authentik, tinyauth, oauth2-proxy, ...) ---
