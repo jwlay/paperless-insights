@@ -1,10 +1,17 @@
 import type { CustomField } from '@/api/types'
+import { formatDate } from '@/lib/format'
+
+export interface SelectOption {
+  id: string
+  label: string
+}
 
 export interface CustomFieldDef {
   id: number
   name: string
   dataType: string
-  selectOptions: string[]
+  selectOptions: SelectOption[]
+  defaultCurrency?: string | null
 }
 
 export function toCustomFieldDefs(fields: CustomField[]): CustomFieldDef[] {
@@ -12,7 +19,13 @@ export function toCustomFieldDefs(fields: CustomField[]): CustomFieldDef[] {
     id: f.id,
     name: f.name,
     dataType: f.data_type,
-    selectOptions: f.extra_data?.select_options ?? [],
+    // Values refer to an option by its id, or by position in older versions.
+    selectOptions: (f.extra_data?.select_options ?? []).map((option, index) =>
+      option && typeof option === 'object'
+        ? { id: String(option.id), label: option.label }
+        : { id: String(index), label: option ?? '' },
+    ),
+    defaultCurrency: f.extra_data?.default_currency || null,
   }))
 }
 
@@ -24,6 +37,9 @@ export interface ParsedCustomFieldValue {
   fieldId: number
   fieldName: string
   dataType: string
+  /** Whether the field is attached to this document at all, filled in or not. */
+  assigned?: boolean
+  /** The stored value as text; for dates this is the sortable ISO form. */
   raw: string | null
   /** Human-readable rendering, e.g. "USD 25.11" for monetary, "Yes" for boolean. */
   display: string | null
@@ -33,48 +49,51 @@ export interface ParsedCustomFieldValue {
   currency: string | null
 }
 
-// Paperless monetary custom field values look like "USD25.11": an ISO
-// currency code immediately followed by a decimal number, no separator.
-const MONETARY_PATTERN = /^([A-Z]{3})(-?\d+(?:\.\d+)?)$/
+// "USD25.11", or a bare "25.11" that uses the field's default currency.
+const MONETARY_PATTERN = /^([A-Z]{3})?(-?\d+(?:\.\d+)?)$/
 
-export function parseCustomFieldValue(
-  def: CustomFieldDef,
-  raw: string | null | undefined,
-): ParsedCustomFieldValue {
-  const base = { fieldId: def.id, fieldName: def.name, dataType: def.dataType, raw: raw ?? null }
-
-  if (raw == null || raw === '') {
-    return { ...base, display: null, numericValue: null, currency: null }
+export function parseCustomFieldValue(def: CustomFieldDef, raw: unknown): ParsedCustomFieldValue {
+  const empty = {
+    fieldId: def.id,
+    fieldName: def.name,
+    dataType: def.dataType,
+    raw: null,
+    numericValue: null,
+    currency: null,
   }
+  if (raw == null || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
+    return { ...empty, display: null }
+  }
+  // Values arrive typed (true, 42, [12, 15]) or as strings, depending on version.
+  const text = String(raw).trim()
+  const base = { ...empty, raw: text }
 
   switch (def.dataType) {
     case 'monetary': {
-      const match = MONETARY_PATTERN.exec(raw.trim())
-      if (!match) return { ...base, display: raw, numericValue: null, currency: null }
+      const match = MONETARY_PATTERN.exec(text)
+      if (!match) return { ...base, display: text }
+      const currency = match[1] ?? def.defaultCurrency ?? null
       return {
         ...base,
-        display: `${match[1]} ${match[2]}`,
+        display: currency ? `${currency} ${match[2]}` : match[2],
         numericValue: Number(match[2]),
-        currency: match[1],
+        currency,
       }
     }
     case 'integer':
     case 'float': {
-      const num = Number(raw)
-      return { ...base, display: raw, numericValue: Number.isFinite(num) ? num : null, currency: null }
+      const num = Number(text)
+      return { ...base, display: text, numericValue: Number.isFinite(num) ? num : null }
     }
     case 'boolean':
-      return { ...base, display: raw === 'true' ? 'Yes' : 'No', numericValue: null, currency: null }
-    case 'select': {
-      // Best effort: Paperless has stored select values as an index into
-      // extra_data.select_options in some versions, and as the literal
-      // option string in others — try the index, fall back to the raw value.
-      const index = Number(raw)
-      const label = Number.isInteger(index) ? (def.selectOptions[index] ?? raw) : raw
-      return { ...base, display: label, numericValue: null, currency: null }
-    }
+      return { ...base, display: text.toLowerCase() === 'true' ? 'Yes' : 'No' }
+    case 'select':
+      return { ...base, display: def.selectOptions.find((o) => o.id === text)?.label ?? text }
+    case 'date':
+      return { ...base, display: formatDate(text) }
+    case 'documentlink':
+      return { ...base, display: Array.isArray(raw) ? raw.map((id) => `#${id}`).join(', ') : text }
     default:
-      // string, url, date, documentlink, long_text, etc. — shown as-is.
-      return { ...base, display: raw, numericValue: null, currency: null }
+      return { ...base, display: text }
   }
 }

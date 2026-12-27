@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   computeDailyActivity,
-  computeDuplicateDocuments,
+  computeAddedOverTime,
   computeRecentDocuments,
   computeStackedGroups,
 } from './aggregate'
+import { computeBuckets } from '@/lib/archiveEdge'
 import type { NormalizedDocument } from '@/models/document'
 
 function doc(overrides: Partial<NormalizedDocument>): NormalizedDocument {
@@ -21,10 +22,8 @@ function doc(overrides: Partial<NormalizedDocument>): NormalizedDocument {
     pageCount: 1,
     originalFileName: 'doc.pdf',
     paperlessUrl: 'https://paperless.example.com/documents/1/details',
-    hasMissingMetadata: false,
     missingFields: [],
     customFields: [],
-    duplicateDocumentIds: [],
     ...overrides,
   }
 }
@@ -97,12 +96,32 @@ describe('computeRecentDocuments', () => {
   })
 })
 
-describe('computeDuplicateDocuments', () => {
-  it('returns only documents Paperless flagged as having duplicates', () => {
-    const docs = [
-      doc({ id: 1, duplicateDocumentIds: [] }),
-      doc({ id: 2, duplicateDocumentIds: [3] }),
-    ]
-    expect(computeDuplicateDocuments(docs).map((d) => d.id)).toEqual([2])
+describe('computeAddedOverTime', () => {
+  it('keeps empty months so the axis is not misleading', () => {
+    const points = computeAddedOverTime([
+      doc({ addedDate: '2025-11-03T10:00:00Z' }),
+      doc({ addedDate: '2026-02-03T10:00:00Z' }),
+    ])
+    expect(points.map((p) => [p.key, p.count])).toEqual([
+      ['2025-11', 1],
+      ['2025-12', 0],
+      ['2026-01', 0],
+      ['2026-02', 1],
+    ])
+  })
+})
+
+describe('computeBuckets', () => {
+  it('covers whole years, by month', () => {
+    const buckets = computeBuckets([doc({ createdDate: '2024-03-31' }), doc({ createdDate: '2025-12-31' })])
+    expect(buckets).toHaveLength(24)
+    expect(buckets[2]).toMatchObject({ from: '2024-03', to: '2024-03', count: 1 })
+    expect(buckets[23].count).toBe(1)
+  })
+  it('switches to quarters for long archives and survives no dates', () => {
+    const buckets = computeBuckets([doc({ createdDate: '1998-05-01' }), doc({ createdDate: '2026-01-01' })])
+    expect(buckets).toHaveLength(29 * 4)
+    expect(buckets[1]).toMatchObject({ from: '1998-04', to: '1998-06', count: 1 })
+    expect(computeBuckets([doc({ createdDate: null })])).toEqual([])
   })
 })

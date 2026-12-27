@@ -1,6 +1,5 @@
-import { useState, type RefObject } from 'react'
+import { useState } from 'react'
 import { X } from 'lucide-react'
-import type { GridApi } from 'ag-grid-community'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -19,47 +18,40 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import type { NormalizedDocument } from '@/models/document'
+import { useArchiveContext, type BuiltInViewId } from '@/context/ArchiveContext'
+import { newId } from '@/lib/utils'
 import { addSavedView, removeSavedView, type SavedView } from '@/grid/savedViews'
-
-export type BuiltInViewId = 'all' | 'year' | 'last30' | 'missing-correspondent'
 
 const BUILT_IN_VIEWS: { id: BuiltInViewId; label: string }[] = [
   { id: 'all', label: 'All documents' },
-  { id: 'year', label: 'This year' },
-  { id: 'last30', label: 'Last 30 days' },
-  { id: 'missing-correspondent', label: 'Missing correspondent' },
+  { id: 'last30', label: 'Added in the last 30 days' },
+  { id: 'inbox', label: 'In the inbox' },
+  { id: 'missing', label: 'Missing metadata' },
 ]
 
 export function ViewsMenu({
-  gridApiRef,
-  quickFilter,
-  onQuickFilterChange,
-  onBuiltInViewChange,
   savedViews,
   onSavedViewsChange,
 }: {
-  gridApiRef: RefObject<GridApi<NormalizedDocument> | null>
-  quickFilter: string
-  onQuickFilterChange: (text: string) => void
-  onBuiltInViewChange: (id: BuiltInViewId) => void
   savedViews: SavedView[]
   onSavedViewsChange: (views: SavedView[]) => void
 }) {
+  const { documents, gridApiRef, search, setSearch, range, setRange, view, setView, clearFilters } =
+    useArchiveContext()
+  const hasInbox = documents.some((doc) => doc.tags.some((tag) => tag.isInbox))
   const [open, setOpen] = useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [newViewName, setNewViewName] = useState('')
 
   function applyBuiltIn(id: BuiltInViewId) {
-    onBuiltInViewChange(id)
-    onQuickFilterChange('')
-    gridApiRef.current?.setFilterModel(null)
-    gridApiRef.current?.applyColumnState({ defaultState: { sort: null } })
+    clearFilters()
+    setView(id)
   }
 
   function applySavedView(view: SavedView) {
-    onBuiltInViewChange('all')
-    onQuickFilterChange(view.quickFilterText)
+    setView(view.builtInView ?? 'all')
+    setRange(view.range ?? null)
+    setSearch(view.quickFilterText)
     gridApiRef.current?.setFilterModel(view.filterModel)
     gridApiRef.current?.applyColumnState({
       state: view.sortModel,
@@ -79,14 +71,16 @@ export function ViewsMenu({
       .filter((state) => state.sort != null)
       .map((state) => ({ colId: state.colId, sort: state.sort as 'asc' | 'desc' }))
 
-    const view: SavedView = {
-      id: crypto.randomUUID(),
+    const saved: SavedView = {
+      id: newId(),
       name,
       filterModel,
       sortModel,
-      quickFilterText: quickFilter,
+      quickFilterText: search,
+      range,
+      builtInView: view,
     }
-    onSavedViewsChange(addSavedView(view))
+    onSavedViewsChange(addSavedView(saved))
     setNewViewName('')
     setSaveDialogOpen(false)
   }
@@ -98,10 +92,9 @@ export function ViewsMenu({
           <Button variant="outline">Views</Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
-          <DropdownMenuLabel>Built-in</DropdownMenuLabel>
-          {BUILT_IN_VIEWS.map((view) => (
-            <DropdownMenuItem key={view.id} onSelect={() => applyBuiltIn(view.id)}>
-              {view.label}
+                    {BUILT_IN_VIEWS.filter((v) => v.id !== 'inbox' || hasInbox).map((v) => (
+            <DropdownMenuItem key={v.id} onSelect={() => applyBuiltIn(v.id)}>
+              {v.label}
             </DropdownMenuItem>
           ))}
           {savedViews.length > 0 && (
@@ -140,7 +133,7 @@ export function ViewsMenu({
               setSaveDialogOpen(true)
             }}
           >
-            Save current view as…
+            Save current view…
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -150,13 +143,13 @@ export function ViewsMenu({
           <DialogHeader>
             <DialogTitle>Save current view</DialogTitle>
             <DialogDescription>
-              Saves the grid's active column filters, sort order, and search text as a
-              reusable view you can switch back to later.
+              Keeps the current filters, dates, sort order and search so you can switch back to them.
             </DialogDescription>
           </DialogHeader>
           <Input
             value={newViewName}
             onChange={(e) => setNewViewName(e.target.value)}
+            aria-label="View name"
             placeholder="e.g. Tax receipts 2026"
             onKeyDown={(e) => {
               if (e.key === 'Enter') saveCurrentView()
@@ -164,7 +157,7 @@ export function ViewsMenu({
           />
           <DialogFooter>
             <Button onClick={saveCurrentView} disabled={!newViewName.trim()}>
-              Save
+              Save view
             </Button>
           </DialogFooter>
         </DialogContent>

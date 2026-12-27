@@ -1,37 +1,91 @@
-import { useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Pencil, X } from 'lucide-react'
-import { useDocuments } from '@/api/queries'
-import { useDocumentsFilter } from '@/context/DocumentsFilterContext'
-import { buildChartOption } from '@/dashboard/chartOptions'
-import {
-  computeDuplicateDocuments,
-  computeRecentDocuments,
-} from '@/dashboard/aggregate'
+import { useMemo, useState } from 'react'
+import { ArrowDown, ArrowUp, Pencil, X } from 'lucide-react'
+import { Thumbnail } from '@/components/Thumbnail'
+import { Button } from '@/components/ui/button'
+import { useArchiveContext } from '@/context/ArchiveContext'
+import { AddChartDialog } from '@/dashboard/AddChartDialog'
+import { computeRecentDocuments } from '@/dashboard/aggregate'
 import {
   getDefaultCharts,
   getSavedCharts,
   saveDashboardCharts,
   type ChartConfig,
 } from '@/dashboard/chartConfig'
+import { buildChartOption } from '@/dashboard/chartOptions'
 import { getPalette } from '@/dashboard/colors'
-import { AddChartDialog } from '@/dashboard/AddChartDialog'
 import { EChart } from '@/dashboard/EChart'
-import { Button } from '@/components/ui/button'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { formatDate } from '@/lib/format'
 import { useIsDarkMode } from '@/lib/theme'
 import { cn } from '@/lib/utils'
-import type { NormalizedDocument } from '@/models/document'
 
-const amountFormatter = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-})
-const countFormatter = new Intl.NumberFormat(undefined)
+const SHELF_KEY = 'paperless-insights:shelf'
+type Shelf = 'addedDate' | 'modifiedDate' | 'hidden'
 
-const INSIGHTS_VISIBLE_KEY = 'paperless-insights:show-insights'
+const SHELF_OPTIONS: { id: Shelf; label: string }[] = [
+  { id: 'addedDate', label: 'Recently added' },
+  { id: 'modifiedDate', label: 'Recently changed' },
+  { id: 'hidden', label: 'Hide' },
+]
+
+/** The newest documents, as the pages themselves. */
+function RecentShelf() {
+  const { filtered, select } = useArchiveContext()
+  const [shelf, setShelf] = useState<Shelf>(() => {
+    const saved = localStorage.getItem(SHELF_KEY)
+    return SHELF_OPTIONS.find((o) => o.id === saved)?.id ?? 'addedDate'
+  })
+  const recent = useMemo(
+    () => (shelf === 'hidden' ? [] : computeRecentDocuments(filtered, shelf, 8)),
+    [filtered, shelf],
+  )
+
+  return (
+    <section aria-label="Recent documents">
+      <div className="mb-3 flex flex-wrap gap-4">
+        {SHELF_OPTIONS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={shelf === option.id}
+            onClick={() => {
+              setShelf(option.id)
+              localStorage.setItem(SHELF_KEY, option.id)
+            }}
+            className={cn(
+              'text-base hover:text-foreground',
+              shelf === option.id ? 'font-semibold' : 'text-muted-foreground',
+            )}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      {shelf !== 'hidden' && (
+        <ul className="grid auto-cols-[8.5rem] grid-flow-col gap-4 overflow-x-auto pb-2">
+          {recent.map((doc) => (
+            <li key={doc.id}>
+              <button type="button" onClick={() => select(doc.id)} className="group w-full text-left">
+                <Thumbnail id={doc.id} className="mb-2 group-hover:border-primary" />
+                <span className="line-clamp-2 leading-snug font-semibold group-hover:text-primary">
+                  {doc.title}
+                </span>
+                <span className="block truncate text-muted-foreground">{doc.correspondent}</span>
+                <span className="block text-muted-foreground">{formatDate(doc[shelf])}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
 
 function isWideChart(config: ChartConfig): boolean {
-  return config.kind === 'activity-calendar' || config.kind === 'stacked-bar'
+  return (
+    config.kind === 'activity-calendar' ||
+    config.kind === 'stacked-bar' ||
+    (config.kind === 'grouped' && config.visual === 'line')
+  )
 }
 
 function ChartCard({
@@ -52,18 +106,18 @@ function ChartCard({
   children: React.ReactNode
 }) {
   return (
-    <div className={cn('group relative rounded-lg border bg-card p-4', wide && 'lg:col-span-2')}>
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-sm font-medium text-muted-foreground">{title}</h2>
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+    <div className={cn('group min-w-0 bg-card p-5', wide && 'xl:col-span-2')}>
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <h2 className="text-lg leading-tight font-semibold">{title}</h2>
+        <div className="flex items-center gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">
           {onMoveUp && (
             <button
               type="button"
               aria-label={`Move ${title} chart up`}
               onClick={onMoveUp}
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="rounded p-1.5 text-muted-foreground hover:text-foreground"
             >
-              <ArrowUp className="h-3.5 w-3.5" />
+              <ArrowUp className="size-4" />
             </button>
           )}
           {onMoveDown && (
@@ -71,26 +125,26 @@ function ChartCard({
               type="button"
               aria-label={`Move ${title} chart down`}
               onClick={onMoveDown}
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="rounded p-1.5 text-muted-foreground hover:text-foreground"
             >
-              <ArrowDown className="h-3.5 w-3.5" />
+              <ArrowDown className="size-4" />
             </button>
           )}
           <button
             type="button"
             aria-label={`Edit ${title} chart`}
             onClick={onEdit}
-            className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+            className="rounded p-1.5 text-muted-foreground hover:text-foreground"
           >
-            <Pencil className="h-3.5 w-3.5" />
+            <Pencil className="size-4" />
           </button>
           <button
             type="button"
             aria-label={`Remove ${title} chart`}
             onClick={onRemove}
-            className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+            className="rounded p-1.5 text-muted-foreground hover:text-destructive"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="size-4" />
           </button>
         </div>
       </div>
@@ -99,65 +153,20 @@ function ChartCard({
   )
 }
 
-function DocumentListCard({
-  title,
-  documents,
-  renderMeta,
-  emptyText,
-}: {
-  title: string
-  documents: NormalizedDocument[]
-  renderMeta: (doc: NormalizedDocument) => string
-  emptyText: string
-}) {
-  return (
-    <div className="rounded-lg border bg-card p-4">
-      <h2 className="mb-2 text-sm font-medium text-muted-foreground">{title}</h2>
-      {documents.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{emptyText}</p>
-      ) : (
-        <ul className="divide-y">
-          {documents.map((doc) => (
-            <li key={doc.id} className="flex items-center justify-between gap-2 py-1.5">
-              <div className="min-w-0 flex-1">
-                <p className="line-clamp-2 text-sm font-medium">{doc.title}</p>
-                <p className="truncate text-xs text-muted-foreground">{renderMeta(doc)}</p>
-              </div>
-              <a
-                href={doc.paperlessUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 text-xs font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
-              >
-                Open ↗
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
-
 export function DashboardPage() {
-  const { data, isLoading, error } = useDocuments()
-  const { filteredDocuments } = useDocumentsFilter()
+  const { documents, filtered: docs, customFieldDefs } = useArchiveContext()
   const palette = getPalette(useIsDarkMode())
-  const [useSharedFilter, setUseSharedFilter] = useState(true)
   const [customCharts, setCustomCharts] = useState<ChartConfig[] | null>(() => getSavedCharts())
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingChart, setEditingChart] = useState<ChartConfig | null>(null)
-  const [showInsights, setShowInsights] = useState(
-    () => localStorage.getItem(INSIGHTS_VISIBLE_KEY) !== 'false',
+  // Chosen from the whole archive, so filtering changes the numbers and not
+  // which charts are on the page.
+  const defaultCharts = useMemo(
+    () => getDefaultCharts(customFieldDefs, documents),
+    [customFieldDefs, documents],
   )
 
-  const allDocs = data?.documents ?? []
-  const customFieldDefs = data?.customFieldDefs ?? []
-  const docs = useSharedFilter && filteredDocuments ? filteredDocuments : allDocs
-  const isFiltered =
-    useSharedFilter && filteredDocuments != null && filteredDocuments.length !== allDocs.length
-
-  const charts = customCharts ?? getDefaultCharts(customFieldDefs, docs)
+  const charts = customCharts ?? defaultCharts
 
   function persistCharts(next: ChartConfig[]) {
     setCustomCharts(next)
@@ -197,133 +206,52 @@ export function DashboardPage() {
     setDialogOpen(true)
   }
 
-  function toggleInsights() {
-    setShowInsights((prev) => {
-      const next = !prev
-      localStorage.setItem(INSIGHTS_VISIBLE_KEY, String(next))
-      return next
+  const rendered = useMemo(() => {
+    let onLeft = true
+    return charts.map((config, i) => {
+      // A narrow chart with nothing to sit beside takes the whole row.
+      const next = charts[i + 1]
+      const alone = onLeft && (!next || isWideChart(next))
+      const wide = isWideChart(config) || alone
+      onLeft = wide || !onLeft
+      return { config, wide, option: buildChartOption(config, docs, palette) }
     })
-  }
-
-  if (error) {
-    return <div className="p-6 text-destructive">Failed to load documents: {error.message}</div>
-  }
+  }, [charts, docs, palette])
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
-      {isFiltered && (
-        <Alert>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Showing a filtered view from Documents — {countFormatter.format(docs.length)} of{' '}
-              {countFormatter.format(allDocs.length)} documents.
-            </span>
-            <Button variant="outline" size="sm" onClick={() => setUseSharedFilter(false)}>
-              Show all documents instead
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-      {!useSharedFilter && (
-        <Alert>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>Showing all documents, ignoring the Documents grid's current filters.</span>
-            <Button variant="outline" size="sm" onClick={() => setUseSharedFilter(true)}>
-              Use filtered view again
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
+    <div className="space-y-6 px-4 pb-8 sm:px-6">
+      <RecentShelf />
 
-      <div>
-        <button
-          type="button"
-          onClick={toggleInsights}
-          className="mb-2 flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground"
-        >
-          {showInsights ? (
-            <ChevronDown className="h-4 w-4" />
-          ) : (
-            <ChevronRight className="h-4 w-4" />
-          )}
-          Insights
-        </button>
-        {showInsights && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <DocumentListCard
-              title="Recently added"
-              documents={computeRecentDocuments(docs, 'addedDate', 8)}
-              renderMeta={(doc) =>
-                `${doc.correspondent ?? 'No correspondent'} · added ${doc.addedDate?.slice(0, 10) ?? '—'}`
-              }
-              emptyText="No documents yet."
-            />
-            <DocumentListCard
-              title="Recently modified"
-              documents={computeRecentDocuments(docs, 'modifiedDate', 8)}
-              renderMeta={(doc) =>
-                `${doc.correspondent ?? 'No correspondent'} · modified ${doc.modifiedDate?.slice(0, 10) ?? '—'}`
-              }
-              emptyText="No documents yet."
-            />
-            <DocumentListCard
-              title="Potential duplicates"
-              documents={computeDuplicateDocuments(docs)}
-              renderMeta={(doc) =>
-                `${doc.duplicateDocumentIds.length} possible duplicate${doc.duplicateDocumentIds.length === 1 ? '' : 's'} (flagged by Paperless)`
-              }
-              emptyText="No duplicates flagged by Paperless."
-            />
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        {isLoading && <span className="text-sm text-muted-foreground">Loading…</span>}
-        <div className="ml-auto flex gap-2">
-          <Button variant="outline" size="sm" onClick={resetCharts}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto text-xl font-semibold">Charts</h2>
+        {customCharts && (
+          <Button variant="ghost" onClick={resetCharts}>
             Reset to defaults
           </Button>
-          <Button size="sm" onClick={openAddDialog}>
-            Add chart
-          </Button>
-        </div>
+        )}
+        <Button onClick={openAddDialog}>Add chart</Button>
       </div>
 
-      {charts.length === 0 && (
-        <p className="text-sm text-muted-foreground">
-          No charts yet — add one, or reset to the defaults.
-        </p>
-      )}
+      {charts.length === 0 && <p>No charts yet. Add one, or reset to the defaults.</p>}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {charts.map((config, index) => {
-          const option = buildChartOption(
-            config,
-            docs,
-            customFieldDefs,
-            (v) => amountFormatter.format(v),
-            (v) => countFormatter.format(v),
-            palette,
-          )
-          return (
-            <ChartCard
-              key={config.id}
-              title={config.title}
-              wide={isWideChart(config)}
-              onEdit={() => openEditDialog(config)}
-              onMoveUp={index > 0 ? () => moveChart(config.id, -1) : undefined}
-              onMoveDown={index < charts.length - 1 ? () => moveChart(config.id, 1) : undefined}
-              onRemove={() => removeChart(config.id)}
-            >
-              {option ? (
-                <EChart option={option} height={isWideChart(config) ? 220 : 280} />
-              ) : (
-                <p className="text-sm text-muted-foreground">No data for this chart yet.</p>
-              )}
-            </ChartCard>
-          )
-        })}
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        {rendered.map(({ config, wide, option }, index) => (
+          <ChartCard
+            key={config.id}
+            title={config.title}
+            wide={wide}
+            onEdit={() => openEditDialog(config)}
+            onMoveUp={index > 0 ? () => moveChart(config.id, -1) : undefined}
+            onMoveDown={index < charts.length - 1 ? () => moveChart(config.id, 1) : undefined}
+            onRemove={() => removeChart(config.id)}
+          >
+            {option ? (
+              <EChart option={option} label={config.title} height={isWideChart(config) ? 220 : 280} />
+            ) : (
+              <p className="text-muted-foreground">None of the documents shown have data for this chart.</p>
+            )}
+          </ChartCard>
+        ))}
       </div>
 
       <AddChartDialog

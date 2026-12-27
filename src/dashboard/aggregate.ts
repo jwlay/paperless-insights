@@ -1,5 +1,4 @@
 import type { NormalizedDocument } from '@/models/document'
-import type { CustomFieldDef } from '@/parsing/customFields'
 
 export type BuiltinDimensionKey =
   | 'correspondent'
@@ -21,11 +20,23 @@ export interface GroupResult {
   sum: number
 }
 
-function monthKeyAndLabel(dateStr: string): { key: string; label: string } {
-  const date = new Date(dateStr)
-  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-  const label = date.toLocaleDateString(undefined, { year: 'numeric', month: 'short' })
-  return { key, label }
+function monthLabel(key: string): string {
+  const [year, month] = key.split('-').map(Number)
+  return new Date(year, month - 1).toLocaleDateString(undefined, { year: 'numeric', month: 'short' })
+}
+
+/** Inserts the empty months between the first and last, so a time axis doesn't skip them. */
+export function fillMonths<T>(points: Map<string, T>, empty: (key: string, label: string) => T): T[] {
+  const keys = [...points.keys()].filter((k) => /^\d{4}-\d{2}$/.test(k)).sort()
+  if (keys.length === 0) return []
+  const index = (key: string) => Number(key.slice(0, 4)) * 12 + Number(key.slice(5)) - 1
+  const last = index(keys[keys.length - 1])
+  const filled: T[] = []
+  for (let i = index(keys[0]); i <= last; i++) {
+    const key = `${String(Math.floor(i / 12)).padStart(4, '0')}-${String((i % 12) + 1).padStart(2, '0')}`
+    filled.push(points.get(key) ?? empty(key, monthLabel(key)))
+  }
+  return filled
 }
 
 function classifyByDimension(
@@ -50,14 +61,14 @@ function classifyByDimension(
         : doc.tags.map((tag) => ({ key: String(tag.id), label: tag.name }))
     case 'year':
       if (doc.createdDate) {
-        const year = String(new Date(doc.createdDate).getFullYear())
+        const year = doc.createdDate.slice(0, 4)
         return [{ key: year, label: year }]
       }
       return [{ key: '\0', label: 'Unknown' }]
     case 'month':
       if (doc.createdDate) {
-        const { key, label } = monthKeyAndLabel(doc.createdDate)
-        return [{ key, label }]
+        const key = doc.createdDate.slice(0, 7)
+        return [{ key, label: monthLabel(key) }]
       }
       return [{ key: '\0', label: 'Unknown' }]
   }
@@ -169,15 +180,15 @@ export function computeAddedOverTime(docs: NormalizedDocument[]): MonthPoint[] {
   const points = new Map<string, MonthPoint>()
   for (const doc of docs) {
     if (!doc.addedDate) continue
-    const { key, label } = monthKeyAndLabel(doc.addedDate)
+    const key = doc.addedDate.slice(0, 7)
     const existing = points.get(key)
     if (existing) {
       existing.count += 1
     } else {
-      points.set(key, { key, label, count: 1 })
+      points.set(key, { key, label: monthLabel(key), count: 1 })
     }
   }
-  return [...points.values()].sort((a, b) => a.key.localeCompare(b.key))
+  return fillMonths(points, (key, label) => ({ key, label, count: 0 }))
 }
 
 export interface DayPoint {
@@ -223,7 +234,7 @@ export function computeLargestValues(
     )
     .map((row) => ({
       id: row.doc.id,
-      label: row.doc.correspondent ? `${row.doc.correspondent} — ${row.doc.title}` : row.doc.title,
+      label: row.doc.title,
       value: row.cf.numericValue as number,
     }))
     .sort((a, b) => b.value - a.value)
@@ -252,30 +263,14 @@ export interface MissingFieldCount {
   count: number
 }
 
-/** Counts of documents missing each piece of metadata — core fields plus every custom field defined. */
-export function computeMissingFields(
-  docs: NormalizedDocument[],
-  customFieldDefs: CustomFieldDef[],
-): MissingFieldCount[] {
+/** How many documents lack each expected piece of metadata. */
+export function computeMissingFields(docs: NormalizedDocument[]): MissingFieldCount[] {
   const counts = new Map<string, number>()
   for (const doc of docs) {
-    if (doc.missingFields.includes('correspondent')) {
-      counts.set('Missing correspondent', (counts.get('Missing correspondent') ?? 0) + 1)
-    }
-    if (doc.missingFields.includes('document type')) {
-      counts.set('Missing document type', (counts.get('Missing document type') ?? 0) + 1)
-    }
-    for (const def of customFieldDefs) {
-      const cf = doc.customFields.find((c) => c.fieldId === def.id)
-      if (!cf || cf.raw == null) {
-        const label = `Missing ${def.name}`
-        counts.set(label, (counts.get(label) ?? 0) + 1)
-      }
-    }
+    for (const field of doc.missingFields) counts.set(field, (counts.get(field) ?? 0) + 1)
   }
   return [...counts.entries()]
     .map(([label, count]) => ({ label, count }))
-    .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count)
 }
 
@@ -289,9 +284,4 @@ export function computeRecentDocuments(
     .filter((doc) => doc[field] != null)
     .sort((a, b) => (b[field] as string).localeCompare(a[field] as string))
     .slice(0, limit)
-}
-
-/** Documents Paperless has itself flagged as having duplicates. */
-export function computeDuplicateDocuments(docs: NormalizedDocument[]): NormalizedDocument[] {
-  return docs.filter((doc) => doc.duplicateDocumentIds.length > 0)
 }

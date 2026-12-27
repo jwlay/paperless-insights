@@ -14,30 +14,28 @@ for tracking invoice amounts), the grid and dashboard additionally get
 currency-aware totals and expense-style charts for it, but that's one
 capability among general-purpose ones, not the app's whole premise.
 
-**There is no backend.** Everything runs in your browser: it talks directly to
-your Paperless instance's API, and your Paperless URL + API token are stored
-only in that browser's `localStorage`. Nothing is sent anywhere else.
+**There is no backend to run.** The container is a plain nginx that serves the
+app and passes read-only requests on to your Paperless instance. Nothing is
+sent anywhere else.
 
 ## Features
 
-- Full document grid — sort, filter, quick search, column visibility, CSV
-  export, a manual refresh button (no full page reload needed after editing
-  something in Paperless)
-- **Every custom field you've defined in Paperless becomes its own grid
-  column** automatically — no configuration needed. Numeric/monetary fields
-  get right-aligned, type-appropriate sorting and filtering; monetary values
-  are parsed into currency + amount and shown like `USD 25.11`
-- Built-in quick views (all documents, this year, last 30 days, missing
-  correspondent) plus **saved views**: capture the grid's current column
-  filters, sort order, and search as a named, reusable view (e.g. "Tax
-  receipts 2026", "Software subscriptions") — stored locally, no server
-  round-trip
-- Correspondent/tag/document type/storage path names resolved from IDs
-- A Dashboard tab (charts via [Apache ECharts](https://echarts.apache.org/))
-  that **reuses whatever filters are active in the Documents grid** — same
-  saved view, same search, same column filters — with a banner making it
-  explicit when you're looking at a filtered subset rather than everything,
-  and a one-click toggle back to all documents
+- **The archive edge**: a strip showing every document by month, like looking at
+  a stack of paper from the side. Drag across it, or pick a year, to filter
+  everything below. Searching lights up where the matches are
+- Full document grid with sorting, column filters, search and CSV export. Click
+  a row for all its metadata and a preview of the first page
+- **Every custom field you've defined in Paperless becomes its own grid column**
+  automatically. Columns your archive never fills start hidden, as do all but
+  the four most used custom fields; the Columns menu remembers your changes
+- Views for recent additions, the inbox and missing metadata, plus **saved
+  views** that keep your filters, dates, sort order and search under a name
+- Missing metadata means a document without a correspondent or type (if your
+  archive uses them at all), or with a custom field attached but left empty
+- Totals per monetary field and currency, always for the documents shown
+- A Dashboard (charts via [Apache ECharts](https://echarts.apache.org/)) that
+  follows the same filters, with the latest documents shown as page previews.
+  The default charts are chosen from the metadata your archive actually uses
 - **Dashboard charts are fully customizable, editable, and reorderable**: add
   a chart by picking what to group by (any built-in field — correspondent,
   tag, document type, storage path, year, month — or any custom field you've
@@ -46,14 +44,7 @@ only in that browser's `localStorage`. Nothing is sent anywhere else.
   or a GitHub-style activity calendar heatmap. A live chart preview and a
   plain-English summary sentence show exactly what you're about to get
   before you add it. Existing charts can be edited (same dialog, pre-filled)
-  or reordered, not just added/removed. Ships with a handful of general
-  defaults (documents by correspondent/tag/type, added over time, activity
-  calendar, missing metadata); if a monetary custom field exists, matching
-  money-flavored defaults (monthly totals, largest values, currency
-  distribution) appear automatically alongside them
-- Always-on dashboard widgets pulled straight from Paperless: recently added
-  documents, recently modified documents, and potential duplicates (using
-  Paperless's own duplicate detection, not re-implemented here)
+  or reordered, not just added/removed
 - Tag pills rendered with their actual Paperless colors
 - Preserves original currencies — no forced conversion; any chart or total
   based on a monetary field is scoped to one currency at a time
@@ -66,31 +57,60 @@ npm install
 npm run dev
 ```
 
+The dev server talks to Paperless straight from the browser, so add
+`http://localhost:5173` to Paperless's `PAPERLESS_CORS_ALLOWED_HOSTS`.
+
 ## Configuration
 
-The app asks for two things on first load, via the UI — not env vars:
+| Env var | What it does |
+|---|---|
+| `PAPERLESS_URL` | Address of Paperless **as seen from the container**. In the same Docker network, use the service name, e.g. `http://paperless-webserver:8000` |
+| `PAPERLESS_PUBLIC_URL` | Address you open Paperless with, used for links. Only needed if `PAPERLESS_URL` is internal |
+| `PAPERLESS_API_TOKEN` | Optional. Skips signing in altogether, see below |
+| `PAPERLESS_TLS_VERIFY` | Set to `false` if Paperless uses a self-signed certificate |
 
-- **Paperless URL** — e.g. `https://paperless.example.com`
-- **API token** — from Paperless: Settings → API Tokens
+### Signing in
 
-Both are stored in `localStorage` on whichever device/browser you connect
-from. There's no server-side config file for these, because there's no
-server: redeploying or updating the container doesn't lose them (they live in
-your browser), but a different browser or device needs to connect again.
+Sign in once with your Paperless username and password (and authenticator code,
+if you use one), or with an API token. The password goes to Paperless and is not
+stored. The resulting token is kept in an HttpOnly cookie, which lasts 400 days
+and is renewed on every visit. Serve the app over HTTPS if it is reachable from
+outside your network.
 
-The only deploy-time setting is:
+If you only sign in to Paperless through single sign-on, use an API token: open
+your profile from the user menu in Paperless and copy it from there.
 
-| Env var | Required | What it does |
-|---|---|---|
-| `PAPERLESS_URL` | No | Pre-fills the URL field on first connect. Convenience only — never treated as a secret, and the API token is **never** configurable this way (see below). |
+### Skipping the sign-in
 
-### Why the token isn't an env var
+With `PAPERLESS_API_TOKEN` set, the container signs in by itself. The token is
+never sent to the browser, but **everyone who can open Paperless Insights can
+then read the documents' metadata, previews and text**. Only use this behind
+your own sign-in (Authelia, Authentik, tinyauth, ...) or on a private network,
+preferably with the token of a Paperless user that has view permissions only.
 
-This app has no backend, so anything used to pre-fill a field ends up in a
-plain JS file served to whoever loads the page. That's a reasonable place for
-a non-secret default (the URL), but not for an API token — baking it into a
-served file would defeat the point of it being an authentication credential.
-So the token is always entered once through the UI, per browser.
+### What the container passes on
+
+GET requests for documents, correspondents, types, storage paths, tags, custom
+fields and thumbnails, and Paperless's sign-in endpoint. Everything else is
+refused, so the app cannot change anything in Paperless.
+
+### Without PAPERLESS_URL
+
+The browser then talks to Paperless directly and asks for its address. This
+needs the app's origin in `PAPERLESS_CORS_ALLOWED_HOSTS`, needs `/api/*` to
+bypass any auth proxy, and keeps the token in `localStorage`, which some
+browsers clear (Safari after seven days without a visit).
+
+### If it doesn't connect
+
+The app says what went wrong. The usual causes:
+
+- **Could not reach Paperless**: the container can't open `PAPERLESS_URL`. A
+  public address often doesn't work from inside the network; put both containers
+  in one Docker network and use the service name.
+- **Paperless redirected the request**: an auth proxy sits in between. Use the
+  internal address as above.
+- **HTTP 400**: set `PAPERLESS_PUBLIC_URL` to the address Paperless knows itself by.
 
 ### Custom fields
 
@@ -110,22 +130,6 @@ consumption template.
 Other field types are handled too: boolean fields show as Yes/No, select
 fields resolve to their option label, dates and text are shown as-is.
 
-### Paperless-side requirements
-
-Whatever origin you deploy this app to (e.g.
-`https://paperless-insights.example.com`) needs to be allowed to make
-cross-origin requests to your Paperless instance:
-
-1. Add the app's origin to Paperless's `PAPERLESS_CORS_ALLOWED_HOSTS`
-   (exact match, including scheme and port if non-standard — no wildcards).
-2. Restart the Paperless container after changing it.
-3. If Paperless sits behind an auth proxy (Authelia, Authentik, tinyauth,
-   oauth2-proxy, etc.), make sure `/api/*` bypasses it. Paperless already
-   authenticates API requests via the token, and a cookie-based auth gate in
-   front of `/api/*` will block this app's cross-origin requests (they carry
-   no session cookie) even if you're logged into the gate in the same
-   browser.
-
 ## Docker deployment
 
 ### Quickstart (published image)
@@ -138,7 +142,7 @@ server at all, just the compose file:
 ```bash
 curl -O https://raw.githubusercontent.com/jwlay/paperless-insights/main/docker-compose.yml
 curl -O https://raw.githubusercontent.com/jwlay/paperless-insights/main/.env.example
-mv .env.example .env   # set PAPERLESS_URL if you want it pre-filled
+mv .env.example .env   # set PAPERLESS_URL
 
 docker compose pull
 docker compose up -d
@@ -171,8 +175,7 @@ docker compose up -d
 
 Either way, the image builds a static production bundle and serves it with
 nginx (`Dockerfile`, `docker/nginx.conf`). `docker/entrypoint.sh` regenerates
-`config.js` from `PAPERLESS_URL` at container start, so changing that env var
-only needs a container restart — not a rebuild or a re-pull.
+the proxy settings at container start, so changing an env var only needs a container restart — not a rebuild or a re-pull.
 
 `docker-compose.yml` maps port `8080` by default. If you sit services behind
 a reverse proxy, `docker-compose.yml` includes a commented-out example for
@@ -187,18 +190,18 @@ src/
   api/          Paperless REST client + pagination + TanStack Query hooks
   models/       Normalized document model (every custom field parsed generically)
   parsing/      Per-data-type custom field parsing (monetary/integer/boolean/select/...)
-  components/   Shared UI (connection screen, grid, column/views menus)
+  components/   Shared UI (sign-in, archive edge, grid, document panel, menus)
   grid/         AG Grid column definitions (one per custom field, built dynamically), cell renderers, saved-views storage
   dashboard/    Grouping/aggregation, chart config + option builders, ECharts wrapper
   pages/        Top-level pages (Dashboard)
-  context/      Cross-page state (Documents grid's active filter, shared with Dashboard)
-  lib/          Local storage config, shadcn utils
+  context/      Filters and selection shared by the overview, grid and Dashboard
+  lib/          Connection and sign-in, formatting, shadcn utils
 ```
 
 ## Tech stack
 
 React, TypeScript, Vite, AG Grid Community, Tailwind CSS, shadcn/ui, TanStack
-Query, Apache ECharts. No backend, no build-time coupling to any specific
+Query, Apache ECharts, nginx. No backend, no build-time coupling to any specific
 Paperless instance or custom field.
 
 ## Limitations
@@ -210,9 +213,6 @@ Paperless instance or custom field.
 - No cross-currency conversion; any chart or total based on a monetary field
   is scoped to one currency, and only counts documents with a value in that
   currency for that field.
-- Saved views only capture column filters, sort, and quick-search text (what
-  AG Grid Community exposes) — not a full custom query builder.
-- Select-type custom fields are resolved to their option label on a
-  best-effort basis (Paperless's API has stored select values as either an
-  index or the literal option string across versions); if a select column
-  looks wrong, it'll show the raw value rather than something misleading.
+- Saved views capture dates, column filters, sort and search text, not a full custom query builder.
+- Possible duplicates are not shown: Paperless only reports them for one
+  document at a time, not in its document list.

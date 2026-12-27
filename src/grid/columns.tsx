@@ -1,5 +1,8 @@
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import type { DocumentTag, NormalizedDocument } from '@/models/document'
+import { ExternalLink } from 'lucide-react'
+import { TagPill } from '@/components/TagPill'
+import { formatAmount, formatDate } from '@/lib/format'
 import { isNumericDataType, type CustomFieldDef } from '@/parsing/customFields'
 
 export function getColId(col: ColDef<NormalizedDocument>): string | undefined {
@@ -19,15 +22,9 @@ function TagsCellRenderer(params: ICellRendererParams<NormalizedDocument, Docume
   const tags = params.value ?? []
   if (tags.length === 0) return null
   return (
-    <div className="flex h-full flex-wrap items-center gap-1 py-1">
+    <div className="flex h-full items-center gap-1 overflow-hidden">
       {tags.map((tag) => (
-        <span
-          key={tag.id}
-          className="rounded-full px-2 py-0.5 text-xs font-medium leading-none"
-          style={{ backgroundColor: tag.color, color: tag.textColor }}
-        >
-          {tag.name}
-        </span>
+        <TagPill key={tag.id} tag={tag} />
       ))}
     </div>
   )
@@ -40,9 +37,11 @@ function OpenLinkCellRenderer(params: ICellRendererParams<NormalizedDocument, st
       href={params.value}
       target="_blank"
       rel="noopener noreferrer"
-      className="font-medium text-blue-600 underline underline-offset-2 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
+      aria-label={`Open ${params.data?.title ?? 'document'} in Paperless`}
+      title="Open in Paperless"
+      className="flex h-full items-center justify-center text-primary"
     >
-      Open ↗
+      <ExternalLink className="size-4" />
     </a>
   )
 }
@@ -53,26 +52,60 @@ function OpenLinkCellRenderer(params: ICellRendererParams<NormalizedDocument, st
 // (e.g. "USD 25.11", "Yes"/"No", a resolved select option).
 function customFieldColumn(def: CustomFieldDef): ColDef<NormalizedDocument> {
   const numeric = isNumericDataType(def.dataType)
+  const find = (doc?: NormalizedDocument) => doc?.customFields.find((c) => c.fieldId === def.id)
   return {
     colId: `customField:${def.id}`,
     headerName: def.name,
+    // Fixed, because a mostly empty column gives AG Grid nothing to infer from.
+    cellDataType: numeric ? 'number' : def.dataType === 'date' ? 'dateString' : 'text',
     valueGetter: (params) => {
-      const cf = params.data?.customFields.find((c) => c.fieldId === def.id)
-      if (!cf) return null
-      return numeric ? cf.numericValue : cf.display
+      const cf = find(params.data)
+      if (numeric) return cf?.numericValue ?? null
+      return (def.dataType === 'date' ? cf?.raw : cf?.display) ?? null
     },
-    cellRenderer: (params: ICellRendererParams<NormalizedDocument>) =>
-      params.data?.customFields.find((c) => c.fieldId === def.id)?.display ?? '',
-    filter: numeric ? 'agNumberColumnFilter' : 'agTextColumnFilter',
+    valueFormatter: (params) => {
+      const cf = find(params.data)
+      if (def.dataType === 'monetary' && cf?.numericValue != null) {
+        return [cf.currency, formatAmount(cf.numericValue)].filter(Boolean).join(' ')
+      }
+      return cf?.display ?? ''
+    },
+    filter: numeric ? 'agNumberColumnFilter' : def.dataType === 'date' ? 'agDateColumnFilter' : 'agTextColumnFilter',
     type: numeric ? 'rightAligned' : undefined,
-    minWidth: 140,
+    minWidth: 130,
   }
+}
+
+const MAX_CUSTOM_COLUMNS = 4
+
+/**
+ * Which columns to leave out until asked for: those this archive never fills,
+ * and all but its most used custom fields.
+ */
+export function defaultHiddenColumns(docs: NormalizedDocument[], defs: CustomFieldDef[]): Set<string> {
+  const hidden = new Set(['originalFileName'])
+  for (const key of ['correspondent', 'documentType', 'storagePath', 'pageCount'] as const) {
+    if (!docs.some((doc) => doc[key] != null)) hidden.add(key)
+  }
+  if (!docs.some((doc) => doc.tags.length > 0)) hidden.add('tags')
+
+  const uses = new Map<number, number>()
+  for (const doc of docs) {
+    for (const cf of doc.customFields) {
+      if (cf.display != null) uses.set(cf.fieldId, (uses.get(cf.fieldId) ?? 0) + 1)
+    }
+  }
+  const shown = new Set(
+    [...uses].sort((a, b) => b[1] - a[1]).slice(0, MAX_CUSTOM_COLUMNS).map(([id]) => id),
+  )
+  for (const def of defs) if (!shown.has(def.id)) hidden.add(`customField:${def.id}`)
+  return hidden
 }
 
 export function buildDocumentColumnDefs(customFieldDefs: CustomFieldDef[]): ColDef<NormalizedDocument>[] {
   return [
-    { field: 'createdDate', headerName: 'Date', sort: 'desc', filter: 'agDateColumnFilter', width: 130 },
-    { field: 'title', headerName: 'Title', flex: 2, minWidth: 220 },
+    { field: 'createdDate', headerName: 'Date', sort: 'desc', filter: 'agDateColumnFilter', cellDataType: 'dateString', valueFormatter: (params) => formatDate(params.value), width: 130 },
+    { field: 'title', headerName: 'Title', flex: 3, minWidth: 300 },
     { field: 'correspondent', headerName: 'Correspondent', flex: 1, minWidth: 160 },
     {
       field: 'tags',
@@ -88,10 +121,10 @@ export function buildDocumentColumnDefs(customFieldDefs: CustomFieldDef[]): ColD
       flex: 1,
       minWidth: 180,
     },
-    { field: 'documentType', headerName: 'Document Type', flex: 1, minWidth: 150 },
-    { field: 'storagePath', headerName: 'Storage Path', flex: 1, minWidth: 130 },
+    { field: 'documentType', headerName: 'Type', flex: 1, minWidth: 150 },
+    { field: 'storagePath', headerName: 'Storage path', flex: 1, minWidth: 130 },
     { field: 'pageCount', headerName: 'Pages', width: 90 },
-    { field: 'originalFileName', headerName: 'Original Filename', flex: 1, minWidth: 200 },
+    { field: 'originalFileName', headerName: 'File name', flex: 1, minWidth: 200 },
     // Custom fields vary per Paperless instance, so they go after the
     // metadata every user has, not sandwiched in the middle pushing
     // universal columns further right the more custom fields someone has.
@@ -102,7 +135,8 @@ export function buildDocumentColumnDefs(customFieldDefs: CustomFieldDef[]): ColD
       cellRenderer: OpenLinkCellRenderer,
       sortable: false,
       filter: false,
-      width: 90,
+      resizable: false,
+      width: 56,
     },
   ]
 }

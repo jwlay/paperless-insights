@@ -1,0 +1,69 @@
+# Filled in by entrypoint.sh. Read-only: GET on the lists the app needs plus
+# thumbnails, and POST on Paperless's own sign-in endpoint. Nothing else passes.
+
+# Resolving per request (not once at startup) keeps this working when the
+# Paperless container is recreated with a new address, or starts after this one.
+resolver @RESOLVERS@ valid=10s;
+set $paperless "@UPSTREAM@";
+set $paperless_auth "@AUTH@";
+
+# Only the headers listed here reach Paperless. Forwarding the browser's own
+# would let anyone send Remote-User, which Paperless trusts if SSO is enabled.
+proxy_pass_request_headers off;
+proxy_set_header Host "@PUBLIC_HOST@";
+proxy_set_header Authorization $paperless_auth;
+proxy_set_header Accept "application/json, image/*";
+proxy_set_header X-Forwarded-Proto "@PUBLIC_SCHEME@";
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_http_version 1.1;
+proxy_connect_timeout 10s;
+proxy_read_timeout 120s;
+proxy_ssl_server_name on;
+proxy_ssl_name "@UPSTREAM_HOST@";
+proxy_ssl_verify @TLS_VERIFY@;
+proxy_ssl_verify_depth 4;
+proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+# Turn the two usual misconfigurations into something the app can explain.
+proxy_intercept_errors on;
+error_page 301 302 303 307 308 = @redirected;
+error_page 502 504 = @unreachable;
+location @redirected {
+    default_type application/json;
+    return 502 '{"problem":"redirected"}';
+}
+location @unreachable {
+    default_type application/json;
+    return 502 '{"problem":"unreachable"}';
+}
+
+location ~ "^/api/((documents|correspondents|document_types|storage_paths|tags|custom_fields)|documents/[0-9]+/thumb)/$" {
+    limit_except GET { deny all; }
+    proxy_pass $paperless$request_uri;
+}
+
+location = /api/token/ {
+    limit_except POST { deny all; }
+    # No Authorization: Paperless rejects a sign-in that carries a stale token.
+    proxy_set_header Host "@PUBLIC_HOST@";
+    proxy_set_header Accept "application/json";
+    proxy_set_header Content-Type "application/json";
+    proxy_set_header X-Forwarded-Proto "@PUBLIC_SCHEME@";
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_pass $paperless/api/token/;
+}
+
+location /api/ { return 404; }
+
+# Both need a custom header, which other sites cannot send cross-origin.
+location = /session/start {
+    if ($new_token = "") { return 400; }
+    add_header Cache-Control "no-store";
+    add_header Set-Cookie "paperless_insights=$new_token; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict$cookie_secure";
+    return 204;
+}
+location = /session/end {
+    if ($http_x_requested_with = "") { return 400; }
+    add_header Set-Cookie "paperless_insights=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict$cookie_secure";
+    return 204;
+}

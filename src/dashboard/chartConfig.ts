@@ -85,83 +85,84 @@ function mostCommonCurrency(docs: NormalizedDocument[], fieldId: number): string
 }
 
 /**
- * Live defaults, recomputed from whatever custom fields actually exist —
- * this app doesn't assume a particular field, so the monetary-flavored
- * charts only appear once a monetary custom field is actually found.
+ * Live defaults, chosen from what this archive actually contains: a chart only
+ * appears if the metadata behind it is in use. Money leads when there is any,
+ * since that is what a chart answers better than Paperless itself.
  */
 export function getDefaultCharts(customFieldDefs: CustomFieldDef[], docs: NormalizedDocument[]): ChartConfig[] {
-  const charts: ChartConfig[] = [
-    {
-      id: 'default-by-correspondent',
-      title: 'Documents by correspondent',
-      kind: 'grouped',
-      dimension: { kind: 'builtin', key: 'correspondent' },
-      metric: { kind: 'count' },
-      visual: 'bar',
-      limit: 10,
-    },
-    {
-      id: 'default-by-tag',
-      title: 'Documents by tag',
-      kind: 'grouped',
-      dimension: { kind: 'builtin', key: 'tag' },
-      metric: { kind: 'count' },
-      visual: 'bar',
-      limit: 10,
-    },
-    {
-      id: 'default-by-type',
-      title: 'Documents by type',
-      kind: 'grouped',
-      dimension: { kind: 'builtin', key: 'documentType' },
-      metric: { kind: 'count' },
-      // Bar rather than pie — a pie folds to top-3 + Other, which loses
-      // detail for anyone with more than a few document types defined.
-      visual: 'bar',
-      limit: 10,
-    },
-    { id: 'default-added-over-time', title: 'Documents added over time', kind: 'added-over-time' },
-    { id: 'default-activity-calendar', title: 'Activity calendar', kind: 'activity-calendar', field: 'added' },
-    { id: 'default-missing-fields', title: 'Missing metadata', kind: 'missing-fields' },
-  ]
+  const charts: ChartConfig[] = []
+  const filled = (fieldId: number) =>
+    docs.filter((d) => d.customFields.some((c) => c.fieldId === fieldId && c.display != null)).length
+  const mostFilled = (types: string[]) =>
+    customFieldDefs
+      .filter((d) => types.includes(d.dataType))
+      .map((def) => ({ def, count: filled(def.id) }))
+      .filter(({ count }) => count > 0)
+      .sort((a, b) => b.count - a.count)[0]
 
-  const monetary = customFieldDefs.find((d) => d.dataType === 'monetary')
-  if (monetary) {
-    const currency = mostCommonCurrency(docs, monetary.id)
+  const money = mostFilled(['monetary'])?.def
+  if (money) {
+    const currency = mostCommonCurrency(docs, money.id)
+    const unit = currency ? ` in ${currency}` : ''
+    const metric: Metric = { kind: 'sum', fieldId: money.id, currency }
     charts.push(
       {
         id: 'default-monthly-total',
-        title: `Monthly total — ${monetary.name}${currency ? ` (${currency})` : ''}`,
+        title: `${money.name} per month${unit}`,
         kind: 'grouped',
         dimension: { kind: 'builtin', key: 'month' },
-        metric: { kind: 'sum', fieldId: monetary.id, currency },
+        metric,
         visual: 'line',
       },
       {
         id: 'default-by-correspondent-total',
-        title: `${monetary.name} by correspondent${currency ? ` (${currency})` : ''}`,
+        title: `${money.name} by correspondent${unit}`,
         kind: 'grouped',
         dimension: { kind: 'builtin', key: 'correspondent' },
-        metric: { kind: 'sum', fieldId: monetary.id, currency },
+        metric,
         visual: 'bar',
         limit: 10,
       },
       {
         id: 'default-largest-values',
-        title: `Largest ${monetary.name} values${currency ? ` (${currency})` : ''}`,
+        title: `Largest documents by ${money.name}${unit}`,
         kind: 'largest-values',
-        fieldId: monetary.id,
+        fieldId: money.id,
         currency,
-      },
-      {
-        id: 'default-currency-distribution',
-        title: `${monetary.name} currency distribution`,
-        kind: 'currency-distribution',
-        fieldId: monetary.id,
       },
     )
   }
 
+  const countBy = (id: string, title: string, dimension: Dimension) =>
+    charts.push({
+      id,
+      title,
+      kind: 'grouped',
+      dimension,
+      metric: { kind: 'count' },
+      visual: 'bar',
+      limit: 10,
+    })
+  if (docs.some((d) => d.correspondent))
+    countBy('default-by-correspondent', 'Documents by correspondent', { kind: 'builtin', key: 'correspondent' })
+  if (docs.some((d) => d.documentType))
+    countBy('default-by-type', 'Documents by type', { kind: 'builtin', key: 'documentType' })
+  if (docs.some((d) => d.tags.length > 0))
+    countBy('default-by-tag', 'Documents by tag', { kind: 'builtin', key: 'tag' })
+  const category = mostFilled(['select', 'boolean'])
+  if (category && category.count >= docs.length / 4)
+    countBy('default-by-field', `Documents by ${category.def.name}`, {
+      kind: 'customField',
+      fieldId: category.def.id,
+    })
+  if (docs.some((d) => d.missingFields.length > 0))
+    charts.push({ id: 'default-missing-fields', title: 'Missing metadata', kind: 'missing-fields' })
+  charts.push({
+    id: 'default-activity-calendar',
+    title: 'Added to Paperless, day by day',
+    kind: 'activity-calendar',
+    field: 'added',
+  })
   return charts
 }
 

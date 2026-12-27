@@ -5,9 +5,15 @@ services:
     # build: .
     restart: unless-stopped
     environment:
-      # Optional: pre-fills the Paperless URL field on first connect.
-      # Never put the API token here — see README.md for why.
+      # Address of Paperless as seen from this container. If both run in the same
+      # Docker network, use the service name: http://paperless-webserver:8000
       PAPERLESS_URL: ${PAPERLESS_URL:-}
+      # Address you open Paperless with in the browser, if different.
+      PAPERLESS_PUBLIC_URL: ${PAPERLESS_PUBLIC_URL:-}
+      # Optional: skips signing in altogether. Read the warning in README.md first.
+      PAPERLESS_API_TOKEN: ${PAPERLESS_API_TOKEN:-}
+      # Set to false if Paperless uses a self-signed certificate.
+      PAPERLESS_TLS_VERIFY: ${PAPERLESS_TLS_VERIFY:-true}
     ports:
       - "8080:80"
 

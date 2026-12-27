@@ -1,85 +1,48 @@
 export interface PaginatedResponse<T> {
   count: number
   next: string | null
-  previous: string | null
   results: T[]
 }
 
-export interface DocumentCustomFieldValue {
-  value: string | null
-  field: number
-}
-
-export interface DocumentVersion {
-  id: number
-  added: string
-  version_label: string | null
-  checksum: string
-  is_root: boolean
-}
+/** Only these are requested; the full record includes the whole OCR text. */
+export const DOCUMENT_FIELDS = [
+  'id', 'title', 'correspondent', 'document_type', 'storage_path', 'tags', 'created',
+  'created_date', 'added', 'modified', 'original_file_name', 'page_count', 'custom_fields',
+] as const
 
 export interface PaperlessDocument {
   id: number
+  title: string
   correspondent: number | null
   document_type: number | null
   storage_path: number | null
-  title: string
-  content: string
   tags: number[]
-  created: string
-  created_date: string
-  modified: string
-  added: string
-  deleted_at: string | null
-  archive_serial_number: number | null
+  created: string | null
+  /** Older versions only: `created` was a timestamp then. */
+  created_date?: string | null
+  added: string | null
+  modified: string | null
   original_file_name: string | null
-  archived_file_name: string | null
-  duplicate_documents: number[]
-  owner: number | null
-  user_can_change: boolean
-  is_shared_by_requester: boolean
-  notes: unknown[]
-  custom_fields: DocumentCustomFieldValue[]
-  page_count: number | null
-  mime_type: string
-  root_document: number | null
-  versions: DocumentVersion[]
+  page_count?: number | null
+  custom_fields: { field: number; value: unknown }[]
 }
 
 export interface NamedObject {
   id: number
-  slug: string
   name: string
-  match: string
-  matching_algorithm: number
-  is_insensitive: boolean
-  document_count: number
-  owner: number | null
-  user_can_change: boolean
-}
-
-export type Correspondent = NamedObject
-export type DocumentType = NamedObject
-
-export interface StoragePath extends NamedObject {
-  path: string
 }
 
 export interface Tag extends NamedObject {
   color: string
   text_color: string
   is_inbox_tag: boolean
-  parent: number | null
-  children: number[]
 }
 
-export interface CustomField {
-  id: number
-  name: string
+export interface CustomField extends NamedObject {
   data_type: string
-  extra_data: {
-    select_options: string[]
-    default_currency: string | null
-  }
-  document_count: number
+  extra_data?: {
+    /** Plain strings before Paperless 2.14, {id, label} objects since. */
+    select_options?: (string | { id: string; label: string } | null)[]
+    default_currency?: string | null
+  } | null
 }

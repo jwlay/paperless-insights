@@ -1,6 +1,4 @@
-// Runtime configuration. In Docker, this file is regenerated at container
-// startup from the PAPERLESS_URL env var (see docker/entrypoint.sh). Locally,
-// this placeholder just means "no default" — you enter the URL by hand.
-window.__PAPERLESS_INSIGHTS_CONFIG__ = {
-  defaultUrl: '',
-}
+// Runtime configuration. In Docker this file is regenerated at container
+// startup (see docker/entrypoint.sh). This placeholder means "no proxy": the
+// browser talks to Paperless directly and asks for its address.
+window.__PAPERLESS_INSIGHTS_CONFIG__ = {}

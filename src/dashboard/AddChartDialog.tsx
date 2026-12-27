@@ -25,12 +25,7 @@ import { buildChartOption } from './chartOptions'
 import { getPalette } from './colors'
 import { EChart } from './EChart'
 import { useIsDarkMode } from '@/lib/theme'
-
-const previewAmountFormatter = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-})
-const previewCountFormatter = new Intl.NumberFormat(undefined)
+import { newId } from '@/lib/utils'
 
 const BUILTIN_DIMENSIONS: { key: BuiltinDimensionKey; label: string }[] = [
   { key: 'correspondent', label: 'Correspondent' },
@@ -250,7 +245,7 @@ export function AddChartDialog({
         return `Shows how many documents have a value for "${f?.name ?? ''}" in each currency.`
       }
       case 'missing-fields':
-        return 'Counts documents missing a correspondent, document type, or any custom field value.'
+        return 'Counts documents without a correspondent or document type, or with a custom field left empty.'
       case 'added-over-time':
         return 'Document counts per month, based on when each document was added to Paperless.'
     }
@@ -311,19 +306,12 @@ export function AddChartDialog({
 
   const previewOption = useMemo(
     () =>
-      buildChartOption(
-        draftConfig,
-        docs,
-        customFieldDefs,
-        (v) => previewAmountFormatter.format(v),
-        (v) => previewCountFormatter.format(v),
-        palette,
-      ),
-    [draftConfig, docs, customFieldDefs, palette],
+      buildChartOption(draftConfig, docs, palette),
+    [draftConfig, docs, palette],
   )
 
   function handleSave() {
-    onSave(isEditing ? draftConfig : { ...draftConfig, id: crypto.randomUUID() })
+    onSave(isEditing ? draftConfig : { ...draftConfig, id: newId() })
     onOpenChange(false)
   }
 
@@ -492,10 +480,10 @@ export function AddChartDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="bar">Bar — best for ranking categories</SelectItem>
-                  <SelectItem value="line">Line — best for a trend over year/month</SelectItem>
+                  <SelectItem value="bar">Bar, for ranking categories</SelectItem>
+                  <SelectItem value="line">Line, for a trend over months or years</SelectItem>
                   <SelectItem value="pie">
-                    Pie — best for a few categories' share of the whole
+                    Pie, for a few categories' share of the whole
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -510,7 +498,7 @@ export function AddChartDialog({
             <Label>Preview</Label>
             <div className="rounded-md border bg-card p-2">
               {previewOption ? (
-                <EChart option={previewOption} height={220} />
+                <EChart option={previewOption} label={effectiveTitle} height={220} />
               ) : (
                 <p className="p-6 text-center text-sm text-muted-foreground">
                   No data to preview yet — try a different field or measure.
