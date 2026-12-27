@@ -21,9 +21,13 @@ for list in documents correspondents document_types storage_paths tags custom_fi
     expect "$method" "/api/$list/1/" 404
   done
 done
-get /api/documents/1/thumb/ 200
-expect DELETE /api/documents/1/thumb/ 403 405
-for path in documents/1/ documents/1/download/ documents/bulk_edit/ documents/post_document/ users/ config/ tasks/ share_links/ saved_views/; do
+for file in thumb preview download; do
+  get "/api/documents/1/$file/" 200
+  for method in POST PUT PATCH DELETE; do
+    expect "$method" "/api/documents/1/$file/" 403 405
+  done
+done
+for path in documents/1/ documents/1/notes/ documents/1/history/ documents/1/metadata/ documents/bulk_edit/ documents/bulk_download/ documents/post_document/ users/ config/ tasks/ share_links/ saved_views/; do
   get "/api/$path" 404
   expect POST "/api/$path" 404
 done

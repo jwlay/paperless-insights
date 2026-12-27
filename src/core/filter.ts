@@ -1,5 +1,5 @@
 import type { NormalizedDocument } from '@/models/document'
-import { formatDate, formatMoney, formatNumber } from '@/lib/format'
+import { currencySign, formatDate, formatMoney, formatNumber } from '@/lib/format'
 import {
   dateOf, displayValue, idsOf, isEmpty, numberOf, optionLabel, textOf,
   type Catalog, type Field, type FieldType,
@@ -171,7 +171,7 @@ function haystack(doc: NormalizedDocument): string {
       doc.createdDate, formatDate(doc.createdDate),
       ...doc.tags.map((t) => t.name),
       ...doc.customFields.flatMap((cf) =>
-        cf.display == null ? [] : [cf.raw, cf.numericValue, displayValue(cf), cf.display],
+        cf.display == null ? [] : [cf.raw, cf.numericValue, displayValue(cf), cf.display, currencySign(cf.currency)],
       ),
     ]
       .filter((part) => part != null)
@@ -182,10 +182,79 @@ function haystack(doc: NormalizedDocument): string {
   return text
 }
 
-/** Every word must occur somewhere, in any order. */
-export function searchDocuments(docs: NormalizedDocument[], search: string): NormalizedDocument[] {
-  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
-  return words.length === 0 ? docs : docs.filter((doc) => words.every((w) => haystack(doc).includes(w)))
+/** By search, the documents Paperless found it in the text of. */
+export type TextHits = Map<string, Set<number>>
+
+/** 1.234,00 and 1,234.00 both mean 1234; where a separator could be either, both are tried. */
+export function amountsIn(word: string): number[] {
+  const text = word.replace(/^[^\d-]+|[^\d]+$/g, '')
+  if (!/^-?\d[\d.,'’]*$/.test(text) || !/[.,'’]/.test(text)) return []
+  const last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(','))
+  const digits = (part: string) => part.replace(/[^\d-]/g, '')
+  const found = [Number(digits(text))]
+  if (last > 0) found.push(Number(`${digits(text.slice(0, last))}.${digits(text.slice(last))}`))
+  // Two digits at the end are cents, unless there is only one kind of reading.
+  return /[.,]\d{1,2}$/.test(text) ? found.slice(-1) : found
+}
+
+/** Typing mistakes between two words: letters added, missing, wrong or swapped. */
+function distance(a: string, b: string): number {
+  let before: number[] = []
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + Number(a[i - 1] !== b[j - 1]))
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) next[j] = Math.min(next[j], before[j - 2] + 1)
+    }
+    before = row
+    row = next
+  }
+  return row[b.length]
+}
+
+const corrected = new WeakMap<NormalizedDocument[], Map<string, Map<string, string[]>>>()
+/** Words found nowhere in the archive, with the names of senders and tags they may stand for. */
+export function corrections(all: NormalizedDocument[], search: string): Map<string, string[]> {
+  let cache = corrected.get(all)
+  if (!cache) corrected.set(all, (cache = new Map()))
+  const known = cache.get(search)
+  if (known) return known
+  const result = new Map<string, string[]>()
+  for (const word of wordsOf(search)) {
+    if (word.length < 4 || /\d/.test(word) || all.some((d) => haystack(d).includes(word))) continue
+    const names = new Set(all.flatMap((d) => [d.correspondent ?? '', ...d.tags.map((t) => t.name)]).flatMap((n) => n.toLowerCase().split(/[\s.,/&-]+/)))
+    const near = [...names].filter((n) => n.length > 2).map((n) => ({ n, d: distance(word, n) })).filter(({ d }) => d <= (word.length > 7 ? 2 : 1))
+    const best = Math.min(...near.map(({ d }) => d))
+    if (near.length) result.set(word, near.filter(({ d }) => d === best).map(({ n }) => n))
+  }
+  if (cache.size > 200) cache.clear()
+  cache.set(search, result)
+  return result
+}
+
+const wordsOf = (search: string) => search.toLowerCase().split(/\s+/).filter(Boolean)
+
+/**
+ * Every word must occur somewhere, in any order. `all` is the whole archive,
+ * against which typing mistakes are recognised, so that a search means the same
+ * on the page and in a card. With `hits`, documents containing it count too.
+ */
+export function searchDocuments(docs: NormalizedDocument[], search: string, all = docs, hits?: TextHits): NormalizedDocument[] {
+  const words = wordsOf(search)
+  if (words.length === 0) return docs
+  const meant = corrections(all, search)
+  const wanted = words.map((word) => ({ any: [word, ...(meant.get(word) ?? [])], amounts: amountsIn(word) }))
+  const inText = hits?.get(search.trim())
+  return docs.filter(
+    (doc) =>
+      inText?.has(doc.id) ||
+      wanted.every(
+        ({ any, amounts }) =>
+          any.some((w) => haystack(doc).includes(w)) ||
+          (amounts.length > 0 && doc.customFields.some((cf) => cf.numericValue != null && amounts.includes(cf.numericValue))),
+      ),
+  )
 }
 
 // ---- description -----------------------------------------------------------

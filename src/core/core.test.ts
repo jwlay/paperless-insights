@@ -9,7 +9,7 @@ import { fittingPeriod, periodStart, periodsBetween, shift } from './dates'
 import { applyFilter, describeCondition, matchesCondition, searchDocuments, finishedClause } from './filter'
 import { archive, catalog, context, doc } from './fixture'
 import { fromPortable, toPortable } from './portable'
-import { findHints, findRecurring } from './quality'
+import { findHints, hintDocs, findRecurring } from './quality'
 import { settingsSchema, type Card, type Condition, type Settings } from './schema'
 import { BACKUP_KEY, STORAGE_KEY, describeChanges, loadFile, loadOwn, mergeImport, parseSettings } from './settings'
 import { addUp, moneyTotals } from './totals'
@@ -304,7 +304,7 @@ describe('everything else', () => {
   it('finds duplicates, odd amounts and recurring costs', () => {
     const monthly = [1, 2, 3, 4, 5].map((m) => doc({ sender: 9, amount: m === 5 ? 'EUR12' : 'EUR10', date: `2026-0${m}-10` }))
     const docs = [...monthly, doc({ sender: 8, amount: 'EUR3', date: '2026-01-01' }), doc({ sender: 8, amount: 'EUR3', date: '2026-01-04' }), doc({ sender: 9, amount: 'EUR500', date: '2027-01-01' })]
-    expect(findHints(docs, catalog, '2026-06-01').map((h) => h.entries.length)).toEqual([2, 1, 1])
+    expect(findHints(docs, catalog, new Set(), '2026-06-01').map((h) => hintDocs(h.items).length)).toEqual([2, 1, 1])
     const [r] = findRecurring(monthly, 'cf:1', new Set(), '2026-06-01')
     expect(r).toMatchObject({ interval: 'monthly', amount: 12, yearly: 144, next: '2026-06-10', change: 2, stopped: false })
     expect(findRecurring(monthly, 'cf:1', new Set(), '2026-12-01')[0].stopped).toBe(true)

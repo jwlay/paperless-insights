@@ -1,5 +1,5 @@
-# Filled in by entrypoint.sh. Read-only: GET on the lists the app needs plus
-# thumbnails, and POST on Paperless's own sign-in endpoint. Nothing else passes.
+# Filled in by entrypoint.sh. Read-only: GET on the lists the app needs, on
+# thumbnails, previews and the files themselves, and POST on Paperless's own sign-in endpoint. Nothing else passes.
 
 # Resolving per request (not once at startup) keeps this working when the
 # Paperless container is recreated with a new address, or starts after this one.
@@ -37,7 +37,7 @@ location @unreachable {
     return 502 '{"problem":"unreachable"}';
 }
 
-location ~ "^/api/((documents|correspondents|document_types|storage_paths|tags|custom_fields)|documents/[0-9]+/thumb)/$" {
+location ~ "^/api/((documents|correspondents|document_types|storage_paths|tags|custom_fields)|documents/[0-9]+/(thumb|preview|download))/$" {
     limit_except GET { deny all; }
     proxy_pass $paperless$request_uri;
 }

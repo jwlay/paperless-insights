@@ -8,12 +8,15 @@ import type { Columns } from '@/core/schema'
 import { formatDate, formatMoney, formatNumber } from '@/lib/format'
 import type { NormalizedDocument } from '@/models/document'
 
-const MAX_CUSTOM_COLUMNS = 4
-const HIDDEN = new Set(['fileName', 'added', 'modified', 'missing'])
+const SHOWN = new Set(['created', 'title', 'correspondent', 'documentType', 'tags'])
+/** All there is room for beside an open document. */
+const NARROW = new Set(['created', 'title'])
 const SIZES: Record<string, Partial<ColDef<NormalizedDocument>>> = {
-  title: { flex: 3, minWidth: 260 },
-  correspondent: { flex: 1, minWidth: 160 },
-  tags: { flex: 1, minWidth: 180 },
+  created: { width: 150 },
+  title: { flex: 4, minWidth: 200 },
+  correspondent: { flex: 1, minWidth: 140 },
+  documentType: { width: 125 },
+  tags: { flex: 1, minWidth: 170 },
   pageCount: { width: 90 },
 }
 
@@ -34,22 +37,21 @@ export function cellText(doc: NormalizedDocument, field: Field, hiddenTags: Set<
 }
 
 /** Every field in the order and visibility the settings ask for. */
-export function arrangeColumns(catalog: Catalog, docs: NormalizedDocument[], columns: Columns): { field: Field; visible: boolean }[] {
+export function arrangeColumns(catalog: Catalog, docs: NormalizedDocument[], columns: Columns, key: { money?: string; category?: string }): { field: Field; visible: boolean }[] {
   const filled = new Map(catalog.fields.map((f) => [f.ref, docs.reduce((n, d) => n + Number(!isEmpty(d, f)), 0)]))
-  // Custom fields come after what every archive has, most used first.
-  const builtIn = ['created', 'title', 'correspondent', 'tags', 'documentType', 'storagePath', 'pageCount', 'fileName', 'added', 'modified', 'missing']
+  // What an archive is usually read by comes first, everything else after it, most used first.
+  const main = [key.money, key.category].filter((ref) => ref !== undefined)
   const custom = catalog.fields
-    .filter((f) => f.ref.startsWith('cf:'))
+    .filter((f) => f.ref.startsWith('cf:') && !main.includes(f.ref))
     .sort((a, b) => filled.get(b.ref)! - filled.get(a.ref)!)
     .map((f) => f.ref)
-  const standard = [...builtIn, ...custom]
+  const standard = ['created', 'title', 'correspondent', ...main, 'documentType', 'tags', ...custom, 'storagePath', 'pageCount', 'fileName', 'added', 'modified', 'missing']
   const wanted = columns.order?.filter((ref) => catalog.byRef.has(ref)) ?? []
   const order = [...wanted, ...standard.filter((ref) => !wanted.includes(ref))]
   return order.map((ref) => ({
     field: catalog.byRef.get(ref)!,
     visible:
-      columns.visible?.[ref] ??
-      (filled.get(ref)! > 0 && !HIDDEN.has(ref) && (!ref.startsWith('cf:') || custom.indexOf(ref) < MAX_CUSTOM_COLUMNS)),
+      columns.visible?.[ref] ?? (filled.get(ref)! > 0 && (SHOWN.has(ref) || main.includes(ref))),
   }))
 }
 
@@ -58,11 +60,9 @@ function TagsCell({ data, column, context }: ICellRendererParams<NormalizedDocum
   const { hiddenTags } = context as { hiddenTags: Set<string> }
   const tags = data.tags.filter((t) => !hiddenTags.has(String(t.id)))
   // ponytail: text width is estimated; measure it if labels get cut in practice.
-  let room = (column?.getActualWidth() ?? 180) - 60
-  const shown = tags.filter((tag, i) => {
-    room -= tag.name.length * 6.5 + 20
-    return room > 0 || i === 0
-  })
+  const room = (column?.getActualWidth() ?? 180) - 60
+  const upTo = (end: number) => tags.slice(0, end).reduce((n, t) => n + t.name.length * 6.5 + 20, 0)
+  const shown = tags.filter((_, i) => i === 0 || upTo(i + 1) < room)
   const rest = tags.slice(shown.length)
   return (
     <div className="flex h-full items-center gap-1 overflow-hidden" title={tags.map((t) => t.name).join(', ')}>
@@ -74,6 +74,15 @@ function TagsCell({ data, column, context }: ICellRendererParams<NormalizedDocum
         </span>
       )}
     </div>
+  )
+}
+
+function SenderCell({ data, context }: ICellRendererParams<NormalizedDocument>) {
+  if (!data?.correspondent) return null
+  return (
+    <button type="button" tabIndex={-1} title={`Everything from ${data.correspondent}`} className="block max-w-full truncate hover:text-primary hover:underline" onClick={() => context.openSender(String(data.correspondentId))}>
+      {data.correspondent}
+    </button>
   )
 }
 
@@ -95,7 +104,7 @@ function OpenLinkCell({ data }: ICellRendererParams<NormalizedDocument>) {
 
 const DEFAULT_SORT: Sort = [{ colId: 'created', sort: 'desc' }]
 
-export function buildColumnDefs(arranged: { field: Field; visible: boolean }[], columns: Columns, sort: Sort = DEFAULT_SORT): ColDef<NormalizedDocument>[] {
+export function buildColumnDefs(arranged: { field: Field; visible: boolean }[], columns: Columns, sort: Sort = DEFAULT_SORT, beside?: { money?: string }): ColDef<NormalizedDocument>[] {
   const defs = arranged.map(({ field, visible }): ColDef<NormalizedDocument> => {
     const { ref, type } = field
     const sorted = sort.findIndex((s) => s.colId === ref)
@@ -104,14 +113,15 @@ export function buildColumnDefs(arranged: { field: Field; visible: boolean }[], 
     return {
       colId: ref,
       headerName: field.label,
-      hide: !visible,
-      ...(width ? { width } : (SIZES[ref] ?? { width: 140 })),
+      hide: beside ? !(NARROW.has(ref) || ref === beside.money) : !visible,
+      ...(width && !beside ? { width } : (SIZES[ref] ?? { width: 140 })),
       sort: sorted < 0 ? null : sort[sorted].sort,
       sortIndex: sorted < 0 ? null : sorted,
       // Fixed, because a mostly empty column gives AG Grid nothing to infer from.
       cellDataType: false,
       ...(numeric && { type: 'rightAligned' }),
       ...(ref === 'tags' && { cellRenderer: TagsCell }),
+      ...(ref === 'correspondent' && { cellRenderer: SenderCell }),
       valueGetter: ({ data, context }) => {
         if (!data) return null
         if (numeric) return numberOf(data, ref)?.value ?? null
@@ -129,7 +139,7 @@ export function buildColumnDefs(arranged: { field: Field; visible: boolean }[], 
   })
   return [
     ...defs,
-    { colId: 'open', headerName: '', headerComponentParams: {}, cellRenderer: OpenLinkCell, sortable: false, resizable: false, suppressMovable: true, width: 56 },
+    { colId: 'open', headerName: '', headerComponentParams: {}, cellRenderer: OpenLinkCell, sortable: false, resizable: false, suppressMovable: true, width: 48, pinned: 'right', lockPinned: true },
   ]
 }
 

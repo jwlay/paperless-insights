@@ -158,3 +158,8 @@
     color: #000 !important;
   }
 }
+
+/* Years without documents, cut short on the timeline. */
+.gap-hatch {
+  background-image: repeating-linear-gradient(-45deg, var(--edge) 0 1px, transparent 1px 6px);
+}

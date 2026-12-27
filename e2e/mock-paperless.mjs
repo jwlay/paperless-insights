@@ -57,8 +57,41 @@ const documents = Array.from({ length: COUNT }, (_, i) => {
     original_file_name: `scan_${id}.pdf`, page_count: 1 + Math.floor(random() * 5), custom_fields: fields,
   }
 })
+// A few documents on purpose, after the random ones so that those stay the same.
+const extra = (title, from, daysAgo, fields = [], more = {}) => {
+  const day = new Date(now.getTime() - daysAgo * 864e5)
+  const created = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`
+  const id = documents.length + 1
+  documents.push({ id, title, correspondent: from, document_type: 1, storage_path: null, tags: [], created, created_date: created, added: day.toISOString(), modified: day.toISOString(), original_file_name: `${title}.pdf`, page_count: 2, custom_fields: fields, ...more })
+}
+if (process.env.EXTRA !== '0') {
+  const streaming = correspondents.push({ id: 13, name: 'Streaming Ltd' })
+  // Monthly, but the last two receipts never arrived.
+  for (let i = 14; i >= 2; i--) extra(`Subscription ${i}`, streaming, i * 30.4 + 3, [{ field: 1, value: 'EUR12.99' }, { field: 2, value: 'opt1' }])
+  extra('Roof repair', 4, 40, [{ field: 1, value: 'EUR1234.00' }, { field: 2, value: 'opt2' }], { tags: [3] })
+}
+/** Only in the text of this document, nowhere in its metadata. */
+const HIDDEN_WORD = 'chimney'
+const textOf = (d) => `${d.title} ${d.title === 'Roof repair' ? HIDDEN_WORD : ''}`.toLowerCase()
+
+const pdf = (title) => {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>']
+  for (const n of [1, 2]) {
+    const text = `BT /F 20 Tf 60 760 Td (${title.replace(/[^\x20-\x7e]|[()\\]/g, '')}) Tj 0 -40 Td (Page ${n}) Tj ET`
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents ${objects.length + 2} 0 R >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
+  }
+  let out = '%PDF-1.4\n'
+  const starts = objects.map((o, i) => {
+    const start = out.length
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return start
+  })
+  const table = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${starts.map((s) => `${String(s).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`
+  return Buffer.from(out)
+}
 const lists = { documents, correspondents, document_types, storage_paths: [], tags, custom_fields }
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.json': 'application/json', '.wasm': 'application/wasm' }
 
 http
   .createServer(async (req, res) => {
@@ -68,13 +101,25 @@ http
       res.end(typeof body === 'object' && !Buffer.isBuffer(body) ? JSON.stringify(body) : body)
     }
     if (url.pathname.startsWith('/api/')) {
-      if (req.method !== 'GET') return send(200, { wrote: true }) // The proxy must never let this happen.
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(200, { wrote: true }) // The proxy must never let this happen.
       if (TOKEN && req.headers.authorization !== `Token ${TOKEN}`) return send(401, { detail: 'Invalid token.' })
       if (/^\/api\/documents\/\d+\/thumb\/$/.test(url.pathname)) {
         return send(200, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297"><rect width="210" height="297" fill="#fff"/><path d="M20 35h90M20 60h150M20 75h160M20 90h130M20 105h155" stroke="#999" stroke-width="4"/></svg>', 'image/svg+xml')
       }
-      const list = lists[/^\/api\/(\w+)\/$/.exec(url.pathname)?.[1]]
+      const file = /^\/api\/documents\/(\d+)\/(preview|download)\/$/.exec(url.pathname)
+      if (file) {
+        const doc = documents.find((d) => d.id === Number(file[1]))
+        if (!doc) return send(404, {})
+        const body = pdf(doc.title)
+        res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': body.length })
+        return res.end(req.method === 'HEAD' ? undefined : body)
+      }
+      let list = lists[/^\/api\/(\w+)\/$/.exec(url.pathname)?.[1]]
       if (!list) return send(404, {})
+      const query = url.searchParams.get('query')?.toLowerCase()
+      if (query) list = list.filter((d) => query.split(/\s+/).every((w) => textOf(d).includes(w)))
+      const ids = url.searchParams.get('id__in')?.split(',').map(Number)
+      if (ids) list = list.filter((d) => ids.includes(d.id))
       const page = Number(url.searchParams.get('page') ?? 1)
       const size = Number(url.searchParams.get('page_size') ?? 25)
       return send(200, { count: list.length, next: page * size < list.length ? `${url.pathname}?page=${page + 1}` : null, results: list.slice((page - 1) * size, page * size) })

@@ -16,7 +16,7 @@ export function Thumbnail({ id, className }: { id: number; className?: string })
     if (!needsFetch || !current) return
     const controller = new AbortController()
     let url: string | undefined
-    request(current, path, { signal: controller.signal, headers: { Accept: 'image/*' } })
+    request(current, path, { signal: controller.signal, headers: { Accept: '*/*' } })
       .then((res) => res.blob())
       .then((blob) => {
         if (controller.signal.aborted) return

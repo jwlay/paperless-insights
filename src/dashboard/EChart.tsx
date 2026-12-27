@@ -1,6 +1,13 @@
 import { useEffect, useRef } from 'react'
-import * as echarts from 'echarts'
+import { BarChart, HeatmapChart, LineChart, PieChart } from 'echarts/charts'
+import { CalendarComponent, GridComponent, LegendComponent, TooltipComponent, VisualMapComponent } from 'echarts/components'
+import { init, use as register, type ECharts } from 'echarts/core'
+import { LabelLayout } from 'echarts/features'
+import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsOption } from 'echarts'
+
+// Only the parts the cards use, which is about half of the library.
+register([BarChart, HeatmapChart, LineChart, PieChart, CalendarComponent, GridComponent, LegendComponent, TooltipComponent, VisualMapComponent, LabelLayout, CanvasRenderer])
 
 export interface ChartHandle {
   png: () => string
@@ -14,7 +21,7 @@ export function EChart({ option, label, height, onPick, onReady }: {
   onReady?: (handle: ChartHandle | null) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const chartRef = useRef<echarts.ECharts | null>(null)
+  const chartRef = useRef<ECharts | null>(null)
   const pickRef = useRef(onPick)
   const readyRef = useRef(onReady)
   useEffect(() => {
@@ -25,7 +32,7 @@ export function EChart({ option, label, height, onPick, onReady }: {
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
-    const chart = echarts.init(container)
+    const chart = init(container)
     chartRef.current = chart
     chart.on('click', (e) => {
       const value = e.value

@@ -15,12 +15,12 @@ currency-aware totals and expense-style charts for it, but that's one
 capability among general-purpose ones, not the app's whole premise.
 
 **There is no backend to run.** The container is a plain nginx that serves the
-app and passes read-only requests on to your Paperless instance. Nothing is
-sent anywhere else.
+app and passes read-only requests on to your Paperless instance. Nothing about
+your documents is sent anywhere else.
 
 > [!WARNING]
 > **With `PAPERLESS_API_TOKEN` set, anyone who can reach the container can read
-> the metadata, text and previews of all your documents without signing in.**
+> and download all your documents without signing in.**
 > Leave it unset and sign in instead, or put a login (Authelia, Authentik,
 > tinyauth, ...) in front of the container and use the token of a Paperless user
 > who may only view. See [Skipping the sign-in](#skipping-the-sign-in).
@@ -38,8 +38,14 @@ sent anywhere else.
 - A table with a column for every custom field, totals per currency for
   everything or for the rows you tick, and a CSV export with plain numbers. On a
   phone it becomes a list
-- A click opens all metadata and the first page. Related documents, senders,
-  tags and categories in there can be clicked too
+- Search titles and metadata at once, and the text inside documents with one more
+  click. It forgives typos in names and understands amounts as you write them
+- A click opens the document with all its pages, its key facts on top. Related
+  documents, tags and categories in there can be clicked too, and every sender
+  has a page of their own
+- **Inbox review**: one document at a time, with what is missing or unusual, and
+  a link to edit it in Paperless
+- Shortcuts for the keyboard; `?` lists them
 
 **Dashboards**
 
@@ -47,7 +53,12 @@ sent anywhere else.
   The first ones are chosen from the metadata your archive actually uses
 - Cards: bars, lines, areas and pies, a single number compared with the previous
   period, pivot tables, this year against last year, largest documents, lists,
-  an activity calendar, recurring costs, metadata quality, and text
+  an activity calendar, metadata quality, and text
+- **What needs attention**: overdue and due soon, the inbox, missing metadata,
+  possible duplicates, missing receipts and unusual amounts, most urgent first
+- **Recurring costs** with the months that have no receipt, **deadlines** with
+  notice periods and a calendar file, and **budgets** per category
+- Cards only change after *Edit dashboard*, and every change can be undone
 - Group by any field, by day, week, month, quarter or year, by ranges of a
   number, or by a **tag set** you define. Split by a second one
 - **Every number opens the documents behind it**, "Other" and "No value"
@@ -56,12 +67,15 @@ sent anywhere else.
 **Honest totals**
 
 - Different currencies are never added up. Show the most common one, each one
-  separately, or convert with exchange rates you enter
+  separately, or convert with exchange rates you enter, paste or load from the
+  European Central Bank
+- Say which documents are income, and cards show income, expenses or the difference
 - What a number leaves out is written next to it: documents without a value, in
   another currency, without a rate, or excluded by you
 - Leave copies out of all totals, and count linked documents (an invoice, its
   receipt, its reminder) only once
-- A report of the current selection to print or save as PDF
+- A report of the current selection to print, save as PDF or export as CSV, also
+  as one ZIP file with all original documents, for example for a tax adviser
 
 Nothing about your archive is built in: no field, tag, category or currency is
 assumed to exist.
@@ -112,8 +126,7 @@ your profile from the user menu in Paperless and copy it from there.
 
 With `PAPERLESS_API_TOKEN` set, the container signs in by itself. The token is
 never sent to the browser, but **everyone who can open Paperless Insights can
-then read the documents' metadata, previews and text**, with no sign-in of their
-own. Only use this behind your own login or on a network where everyone may read
+then read and download the documents**, with no sign-in of their own. Only use this behind your own login or on a network where everyone may read
 everything, and use the token of a Paperless user that has view permissions only.
 
 ### Sharing a setup
@@ -131,7 +144,8 @@ To give every browser the same starting point, mount that file as
       - ./config:/config:ro
 ```
 
-- A person's own changes win over the mounted file, which wins over the defaults
+- A person's own changes win over the mounted file, which wins over the defaults.
+  When the file changes, the app shows what is new and lets them take it over
 - That goes setting by setting: whoever changes one dashboard keeps their own
   set of dashboards, but still gets new views from the file
 - *Reset* returns to the mounted file
@@ -171,9 +185,14 @@ which editors use for completion and checking. A short example:
 ### What the container passes on
 
 GET requests for documents, correspondents, types, storage paths, tags, custom
-fields and thumbnails, and Paperless's sign-in endpoint. Everything else is
-refused, so the app cannot change anything in Paperless.
+fields, thumbnails, previews and the document files (for the ZIP file), and
+Paperless's sign-in endpoint. Everything else is refused, so the app cannot change anything in Paperless.
 [docker/test-proxy.sh](docker/test-proxy.sh) checks this against a running container.
+
+There is one optional exception to "nothing is sent anywhere": the button *Load
+monthly averages from the European Central Bank* in the currency settings. Your
+browser then asks the bank's public website directly, naming currency codes and
+the first month needed, nothing about documents. It never happens by itself.
 
 ### Without PAPERLESS_URL
 
@@ -282,8 +301,13 @@ Paperless instance or custom field.
 
 - The interface is in English. Dates, numbers and the first day of the week
   follow the browser or your choice in the settings.
-- Search covers titles, metadata and custom fields, not the text inside documents.
-- Exchange rates are entered by hand.
+- Typos are forgiven in the names of senders and tags, not in the text of documents.
+- The report inside the ZIP file consists of pictures of its pages, so its text
+  can't be searched. The CSV file next to it can.
+- The ZIP file is put together in the browser's memory, so do large archives year
+  by year. 4 GB is the limit.
+- The app can be installed on a phone but needs a connection; no documents are
+  stored on the device.
 - Setups are kept per browser. The app cannot write to the mounted file, so
   sharing a change means exporting it and replacing that file.
 - Possible duplicates and recurring costs are recognised from metadata, so treat

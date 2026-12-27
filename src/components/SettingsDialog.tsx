@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Trash2 } from 'lucide-react'
-import { Field, OptionPicker, Select } from '@/components/form'
+import { Check, Field, NumberInput, OptionPicker, Select } from '@/components/form'
 import { FilterBuilder } from '@/components/FilterBuilder'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -8,13 +8,16 @@ import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApp } from '@/context/AppContext'
 import { currenciesOf } from '@/core/aggregate'
-import { idsOf } from '@/core/catalog'
+import { today } from '@/core/dates'
+import { idsOf, numberOf } from '@/core/catalog'
 import { download } from '@/core/csv'
 import { matches } from '@/core/filter'
 import { fromPortable, toPortable } from '@/core/portable'
+import { ecbUrl, fromEcb, mergeRates, monthsWithoutRate, parseRates } from '@/core/rates'
+import type { Rate } from '@/core/totals'
 import type { Settings } from '@/core/schema'
 import { describeChanges, mergeImport, mergeLayers, parseSettings } from '@/core/settings'
-import { formatCount } from '@/lib/format'
+import { formatCount, formatDate } from '@/lib/format'
 
 const SCHEMA_URL = 'https://raw.githubusercontent.com/jwlay/paperless-insights/main/docs/insights.schema.json'
 const LOCALES = ['en-US', 'en-GB', 'de-DE', 'de-CH', 'de-AT', 'fr-FR', 'it-IT', 'es-ES', 'nl-NL', 'pt-BR', 'pl-PL', 'sv-SE', 'ja-JP', 'zh-CN']
@@ -52,6 +55,10 @@ function TotalsTab() {
         <FilterBuilder filter={excluded} docs={all} addLabel="Add condition" onChange={(next) => updateSettings({ excluded: next })} />
         {excluded.length > 0 && <p className="text-sm">Matches {formatCount(count)} {count === 1 ? 'document' : 'documents'}.</p>}
       </Section>
+      <Section title="Income" about="Which documents are income, such as payslips or refunds. Everything else with an amount counts as an expense. Cards can then show either, or the difference.">
+        <FilterBuilder filter={settings.income ?? []} docs={all} addLabel="Add condition" onChange={(next) => updateSettings({ income: next.length ? next : undefined })} />
+        {!!settings.income?.length && <p className="text-sm">Matches {formatCount(all.filter((d) => matches(d, settings.income!, catalog)).length)} documents.</p>}
+      </Section>
       <Section title="Linked documents" about="When an invoice, its receipt and its reminder are linked in Paperless, count only one of them.">
         {links.length === 0 ? (
           <p className="text-sm">There is no document link field in Paperless.</p>
@@ -75,22 +82,66 @@ function TotalsTab() {
   )
 }
 
+type RateRow = { currency: string; period: string; rate: string }
+const toRows = (rates: Rate[] | undefined): RateRow[] => (rates ?? []).map((r) => ({ currency: r.currency, period: r.period ?? '', rate: String(r.rate) }))
+const validRow = (r: RateRow) => /^[A-Z]{3}$/.test(r.currency) && /^(\d{4}(-\d{2})?)?$/.test(r.period) && Number(r.rate.replace(',', '.')) > 0
+const toRate = (r: RateRow): Rate => ({ currency: r.currency, ...(r.period && { period: r.period }), rate: Number(r.rate.replace(',', '.')) })
+
 function CurrencyTab() {
   const { settings, updateSettings, all, catalog } = useApp()
   const currencies = useMemo(
     () => [...new Set(catalog.fields.filter((f) => f.type === 'money').flatMap((f) => currenciesOf(all, f.ref)))],
     [catalog, all],
   )
-  const [rows, setRows] = useState(() => (settings.rates ?? []).map((r) => ({ currency: r.currency, period: r.period ?? '', rate: String(r.rate) })))
+  const [rows, setRows] = useState(() => toRows(settings.rates))
   const [base, setBase] = useState(settings.baseCurrency ?? '')
-  const valid = (r: (typeof rows)[number]) => /^[A-Z]{3}$/.test(r.currency) && /^(\d{4}(-\d{2})?)?$/.test(r.period) && Number(r.rate.replace(',', '.')) > 0
-  const change = (next: typeof rows) => {
+  const change = (next: RateRow[]) => {
     setRows(next)
-    updateSettings({
-      rates: next.filter(valid).map((r) => ({ currency: r.currency, ...(r.period && { period: r.period }), rate: Number(r.rate.replace(',', '.')) })),
-    })
+    updateSettings({ rates: next.filter(validRow).map(toRate) })
   }
-  const set = (i: number, patch: Partial<(typeof rows)[number]>) => change(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)))
+  // Changed from elsewhere, by loading, undoing or another tab: that is what counts.
+  if (JSON.stringify(rows.filter(validRow).map(toRate)) !== JSON.stringify(settings.rates ?? [])) setRows(toRows(settings.rates))
+
+  const used = useMemo(
+    () =>
+      catalog.fields.filter((f) => f.type === 'money').flatMap((f) =>
+        all.flatMap((d) => {
+          const currency = numberOf(d, f.ref)?.currency
+          return currency && currency !== settings.baseCurrency && d.createdDate ? [{ currency, month: d.createdDate.slice(0, 7) }] : []
+        })),
+    [catalog, all, settings.baseCurrency],
+  )
+  const uncovered = useMemo(() => monthsWithoutRate(settings, used), [settings, used])
+  const [text, setText] = useState('')
+  const [overwrite, setOverwrite] = useState(false)
+  const [message, setMessage] = useState('')
+  const [loading, setLoading] = useState(false)
+  const pasted = useMemo(() => parseRates(text), [text])
+  const add = (rates: Rate[], source: string) => {
+    const next = mergeRates(settings.rates ?? [], rates.filter((r) => r.currency !== settings.baseCurrency), overwrite)
+    updateSettings({ rates: next, ratesSource: { name: source, date: today() } }, 'Exchange rates were added')
+    setMessage(`${formatCount(next.length - (settings.rates?.length ?? 0))} new exchange rates${overwrite ? ', existing ones were updated' : ', existing ones were kept'}.`)
+  }
+  const url = settings.baseCurrency ? ecbUrl(settings.baseCurrency, [...new Set(used.map((u) => u.currency))], used.map((u) => u.month).sort()[0] ?? today().slice(0, 7)) : null
+  async function loadEcb() {
+    setLoading(true)
+    setMessage('')
+    try {
+      const response = await fetch(url!, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const wanted = new Set(used.map((u) => u.currency))
+      const rates = fromEcb(await response.text(), settings.baseCurrency!).filter((r) => wanted.has(r.currency))
+      const without = [...wanted].filter((c) => !rates.some((r) => r.currency === c))
+      add(rates, 'the European Central Bank')
+      if (without.length) setMessage((m) => `${m} The bank has none for ${without.join(', ')}.`)
+    } catch (cause) {
+      console.error('Could not load exchange rates:', cause)
+      setMessage('The European Central Bank did not answer, or this network blocks it. No rates were changed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+  const set = (i: number, patch: Partial<RateRow>) => change(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)))
   return (
     <>
       <Section title="Base currency" about="Cards can convert everything into this currency. Without one, amounts in different currencies are never added.">
@@ -110,7 +161,18 @@ function CurrencyTab() {
         <datalist id="known-currencies">{currencies.map((c) => <option key={c} value={c} />)}</datalist>
       </Section>
       <Section title="Exchange rates" about={`What one unit is worth${settings.baseCurrency ? ` in ${settings.baseCurrency}` : ''}. The most specific period wins: a month, then a year, then any time.`}>
-        <ul className="space-y-2">
+        {settings.ratesSource && <p className="text-sm">Last added from {settings.ratesSource.name} on {formatDate(settings.ratesSource.date)}.</p>}
+        {settings.baseCurrency && uncovered.size > 0 && (
+          <div className="border-l-[3px] border-flag pl-3 text-sm">
+            <p>Months with documents but without a rate of their own. They use a more general rate if there is one, and are otherwise not converted.</p>
+            <ul>
+              {[...uncovered].map(([currency, months]) => (
+                <li key={currency}><details><summary className="min-h-6 cursor-pointer">{currency}, {formatCount(months.length)} {months.length === 1 ? 'month' : 'months'}</summary><p className="pl-4">{months.join(', ')}</p></details></li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <ul className="max-h-96 space-y-2 overflow-y-auto p-1">
           {rows.map((r, i) => (
             <li key={i} className="flex flex-wrap items-center gap-2 text-sm">
               1
@@ -120,12 +182,31 @@ function CurrencyTab() {
               in
               <Input aria-label="Year or month" placeholder="any time" className="w-28 bg-card" value={r.period} onChange={(e) => set(i, { period: e.target.value })} />
               <Button variant="ghost" size="icon" aria-label={`Remove rate for ${r.currency || 'new currency'}`} onClick={() => change(rows.filter((_, n) => n !== i))}><Trash2 /></Button>
-              {!valid(r) && <span className="text-destructive">Needs a currency code, a rate above 0, and a period like 2025 or 2025-03</span>}
+              {!validRow(r) && <span className="text-destructive">Needs a currency code, a rate above 0, and a period like 2025 or 2025-03</span>}
             </li>
           ))}
         </ul>
         <Button variant="outline" onClick={() => setRows([...rows, { currency: currencies.find((c) => c !== settings.baseCurrency && !rows.some((r) => r.currency === c)) ?? '', period: '', rate: '' }])}>Add rate</Button>
       </Section>
+      {settings.baseCurrency && (
+        <Section title="Many rates at once" about="Paste them from a spreadsheet or choose a CSV file: a currency, a month and a rate per line, or a table with one column per currency.">
+          <textarea aria-label="Rates to add" rows={4} placeholder={'USD;2025-01;0.96\nUSD;2025-02;0.95'} className="w-full rounded-lg border border-input bg-card p-2 text-sm" value={text} onChange={(e) => setText(e.target.value)} />
+          <input type="file" accept=".csv,.txt,text/csv,text/plain" aria-label="Rates file" className="block text-sm" onChange={(e) => void e.target.files?.[0]?.text().then(setText)} />
+          <Check label="Replace rates that are already there" checked={overwrite} onChange={setOverwrite} />
+          {text.trim() && (
+            <p className="text-sm">
+              Found {formatCount(pasted.rates.length)} {pasted.rates.length === 1 ? 'rate' : 'rates'}{pasted.rates.length > 0 && ` for ${[...new Set(pasted.rates.map((r) => r.currency))].join(', ')}`}.
+              {pasted.skipped.length > 0 && ` ${formatCount(pasted.skipped.length)} ${pasted.skipped.length === 1 ? 'line was' : 'lines were'} not understood, the first is “${pasted.skipped[0].slice(0, 60)}”.`}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={!pasted.rates.length} onClick={() => { add(pasted.rates, 'a list'); setText('') }}>Add these rates</Button>
+            {url && <Button variant="outline" disabled={loading} onClick={() => void loadEcb()}>{loading ? 'Loading…' : 'Load monthly averages from the European Central Bank'}</Button>}
+          </div>
+          {url && <p className="text-sm text-muted-foreground">Loading asks the bank’s public website from your browser, only when you press the button. It sends the currency codes and the first month, nothing about your documents.</p>}
+          {message && <p role="status" className="text-sm">{message}</p>}
+        </Section>
+      )}
     </>
   )
 }
@@ -172,7 +253,7 @@ function TagsTab() {
         </ul>
         <Button variant="outline" onClick={() => updateSettings({ tagSets: [...sets, { name: freeName(), tags: [] }] })}>Add tag set</Button>
       </Section>
-      <Section title="Hidden in the table" about="Tags used only by your workflow. Filters and the document details still show them.">
+      <Section title="Hidden tags" about="Tags used only by your workflow. The table, the document details and the lists to filter by leave them out.">
         <OptionPicker label="Hidden tags" options={options} chosen={settings.hiddenTags ?? []} onChange={(hiddenTags) => updateSettings({ hiddenTags })} />
       </Section>
     </>
@@ -206,8 +287,53 @@ function RulesTab() {
   )
 }
 
+function AttentionTab() {
+  const { settings, updateSettings, all, catalog } = useApp()
+  const due = settings.due
+  const dates = catalog.fields.filter((f) => f.type === 'date' && f.ref.startsWith('cf:'))
+  const set = (patch: Partial<NonNullable<typeof due>>) => updateSettings({ due: { ...due!, ...patch } })
+  const dismissed = settings.dismissed?.length ?? 0
+  const decided = settings.recurring?.length ?? 0
+  return (
+    <>
+      <Section title="Due dates" about="Documents that are due soon or overdue come first under “Needs attention” on the dashboard.">
+        {dates.length === 0 ? (
+          <p className="text-sm">There is no date field in Paperless besides the document’s own dates.</p>
+        ) : (
+          <Field label="Something is due on">
+            {(id) => (
+              <Select id={id} value={due?.field ?? ''} onChange={(e) => updateSettings({ due: e.target.value ? { ...due, field: e.target.value } : undefined })}>
+                <option value="">Nothing is due</option>
+                {dates.map((f) => <option key={f.ref} value={f.ref}>{f.label}</option>)}
+              </Select>
+            )}
+          </Field>
+        )}
+        {due && (
+          <>
+            <Field label="Days ahead that count as soon">
+              {(id) => <NumberInput id={id} min={1} step={1} placeholder="14" value={due.days} onChange={(days) => set({ days: days && days >= 1 ? Math.round(days) : undefined })} />}
+            </Field>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">Settled, and so no longer due, if</p>
+              <FilterBuilder filter={due.unless ?? []} docs={all} addLabel="Add condition" onChange={(unless) => set({ unless: unless.length ? unless : undefined })} />
+            </div>
+          </>
+        )}
+      </Section>
+      <Section title="Your decisions" about="What you marked as fine, and what you said about recurring payments.">
+        <p className="text-sm">{formatCount(dismissed)} marked as fine, {formatCount(decided)} decisions about recurring payments.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={!dismissed} onClick={() => updateSettings({ dismissed: undefined }, 'Everything is checked again')}>Check everything again</Button>
+          <Button variant="outline" disabled={!decided} onClick={() => updateSettings({ recurring: undefined }, 'Decisions were forgotten')}>Forget decisions about payments</Button>
+        </div>
+      </Section>
+    </>
+  )
+}
+
 function DisplayTab() {
-  const { settings, updateSettings } = useApp()
+  const { settings, updateSettings, dashboards } = useApp()
   const display = settings.display ?? {}
   const set = (patch: Partial<typeof display>) => updateSettings({ display: { ...display, ...patch } })
   const names = useMemo(() => new Intl.DisplayNames('en', { type: 'language' }), [])
@@ -246,6 +372,24 @@ function DisplayTab() {
             <Select id={id} className="w-full" value={display.csvSeparator ?? ','} onChange={(e) => set({ csvSeparator: e.target.value as ',' | ';' })}>
               <option value=",">Comma</option>
               <option value=";">Semicolon</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="Currencies">
+          {(id) => (
+            <Select id={id} className="w-full" value={display.currencySigns ? 'sign' : ''} onChange={(e) => set({ currencySigns: e.target.value ? true : undefined })}>
+              <option value="">As codes, like EUR</option>
+              <option value="sign">As signs, like €</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="Start with">
+          {(id) => (
+            <Select id={id} className="w-full" value={display.start ?? ''} onChange={(e) => set({ start: e.target.value || undefined })}>
+              <option value="">Where you left off</option>
+              <option value="documents">Documents</option>
+              {display.start && !['last', 'documents'].includes(display.start) && !dashboards.some((d) => d.name === display.start) && <option value={display.start}>{display.start}</option>}
+              {dashboards.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
             </Select>
           )}
         </Field>
@@ -346,6 +490,7 @@ const TABS = [
   ['currencies', 'Currencies', CurrencyTab],
   ['tags', 'Tags', TagsTab],
   ['rules', 'Required metadata', RulesTab],
+  ['attention', 'Attention', AttentionTab],
   ['display', 'Display', DisplayTab],
   ['setup', 'Export and import', SetupTab],
 ] as const
@@ -359,8 +504,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <DialogDescription>Changes apply at once and are kept in this browser. Nothing in Paperless is changed.</DialogDescription>
         </DialogHeader>
         <Tabs defaultValue="totals" className="min-h-0 flex-1 gap-4">
-          <TabsList variant="line" className="h-auto! flex-wrap justify-start">
-            {TABS.map(([id, label]) => <TabsTrigger key={id} value={id} className="flex-none">{label}</TabsTrigger>)}
+          <TabsList variant="line" className="h-auto! w-full flex-wrap justify-start gap-y-2">
+            {TABS.map(([id, label]) => <TabsTrigger key={id} value={id} className="h-8 flex-none px-2">{label}</TabsTrigger>)}
           </TabsList>
           {TABS.map(([id, , Content]) => (
             <TabsContent key={id} value={id} className="min-h-0 space-y-8 overflow-y-auto px-1 pb-2"><Content /></TabsContent>

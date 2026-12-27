@@ -16,6 +16,7 @@ export function spendingCards(money: string, category: string): Card[] {
   return [
     { id: 'total-year', kind: 'number', title: 'This year so far', measure, compare: 'year', dateField: 'created' },
     { id: 'total-month', kind: 'number', title: 'This month so far', measure, compare: 'month', dateField: 'created' },
+    { id: 'attention', kind: 'attention', title: 'Needs attention' },
     { id: 'by-month', kind: 'chart', title: 'By month', measure, groupBy: { field: 'created', period: 'month' }, visual: 'bar', width: 'full' },
     { id: 'by-category', kind: 'chart', title: 'Largest groups', measure, groupBy: { field: category }, visual: 'bar' },
     { id: 'largest', kind: 'largest', title: 'Largest documents', measure, limit: 10 },
@@ -61,6 +62,8 @@ export function defaultDashboards(catalog: Catalog, docs: NormalizedDocument[]):
   if (uses('tags')) countBy('tags', 'Documents by tag')
   const category = mostUsed(catalog, docs, ['choice', 'boolean'])
   if (category && category.count >= docs.length / 4) countBy(category.ref, `Documents by ${category.label}`)
+  // Second, so that the page still opens with a number.
+  cards.splice(1, 0, { id: 'attention', kind: 'attention', title: 'Needs attention' })
   cards.push({ id: 'activity', kind: 'calendar', title: 'Added to Paperless, day by day', dateField: 'added', width: 'full' })
   return [
     { id: 'overview', name: 'Overview', cards },

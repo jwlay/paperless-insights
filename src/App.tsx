@@ -1,25 +1,29 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, RefreshCw, Settings as SettingsIcon, X } from 'lucide-react'
+import { FileText, Inbox, LogOut, RefreshCw, Settings as SettingsIcon, X } from 'lucide-react'
 import { PROGRESS_KEY, useArchive } from '@/api/queries'
 import { ArchiveEdge } from '@/components/ArchiveEdge'
 import { ConnectionSetup } from '@/components/ConnectionSetup'
 import { DocumentPanel } from '@/components/DocumentPanel'
-import { DocumentsGrid } from '@/components/DocumentsGrid'
 import { DrillDialog } from '@/components/DrillDialog'
 import { FilterBar } from '@/components/FilterBar'
-import { ReportDialog } from '@/components/ReportDialog'
-import { SettingsDialog } from '@/components/SettingsDialog'
+import { SharedChange } from '@/components/SharedChange'
+import { Shortcuts } from '@/components/Shortcuts'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AppProvider, useApp } from '@/context/AppContext'
+import { inboxOf } from '@/core/attention'
 import { download } from '@/core/csv'
 import { BACKUP_KEY } from '@/core/settings'
 import { ConnectionError, disconnect, getConnection, hasServerToken } from '@/lib/connection'
 import { formatCount, formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-// ECharts is a large dependency — only load it when the Dashboard tab is actually opened.
+// The table and the charts are large, so each is only loaded once it is needed.
+const DocumentsGrid = lazy(() => import('@/components/DocumentsGrid').then((m) => ({ default: m.DocumentsGrid })))
+const ReportDialog = lazy(() => import('@/components/ReportDialog').then((m) => ({ default: m.ReportDialog })))
+const ReviewDialog = lazy(() => import('@/components/ReviewDialog').then((m) => ({ default: m.ReviewDialog })))
+const SettingsDialog = lazy(() => import('@/components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
 const DashboardPage = lazy(() =>
   import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 )
@@ -113,11 +117,12 @@ function Main() {
           <>
             <Button variant="ghost" onClick={() => refetch()} aria-label={`Reload documents from Paperless, loaded at ${formatTime(dataUpdatedAt)}`} title="Reload documents from Paperless">
               <RefreshCw className={cn(isFetching && 'animate-spin')} />
-              <span className="tabular-nums max-md:hidden">Loaded at {formatTime(dataUpdatedAt)}</span>
+              <span className="tabular-nums max-lg:hidden">Loaded at {formatTime(dataUpdatedAt)}</span>
             </Button>
             {!hasServerToken() && (
-              <Button variant="ghost" onClick={signOut}>
-                Sign out
+              <Button variant="ghost" onClick={signOut} aria-label="Sign out" title="Sign out">
+                <LogOut />
+                <span className="max-xl:hidden">Sign out</span>
               </Button>
             )}
           </>
@@ -177,21 +182,34 @@ function Toast() {
 }
 
 function Shell({ actions, error }: { actions: ReactNode; error?: string }) {
-  const { url, setUrl } = useApp()
+  const { url, setUrl, all, attention, dashboards, openReview } = useApp()
+  const inbox = useMemo(() => inboxOf(all), [all])
+  // Only where something on a dashboard explains the number.
+  const watched = dashboards.some((d) => d.cards.some((c) => c.kind === 'attention'))
+  const count = watched ? attention.reduce((n, g) => n + g.items.length, 0) : 0
   const [dialog, setDialog] = useState<'settings' | 'report' | null>(null)
   // Kept once opened, so its charts needn't be drawn again.
-  const [dashboardVisited, setDashboardVisited] = useState(false)
-  if (url.tab === 'dashboard' && !dashboardVisited) setDashboardVisited(true)
+  const [visited, setVisited] = useState({ documents: false, dashboard: false })
+  if (!visited[url.tab]) setVisited({ ...visited, [url.tab]: true })
   return (
     <>
       <Tabs value={url.tab} className="h-svh gap-0" onValueChange={(tab) => setUrl({ tab: tab as typeof url.tab })}>
-        <header className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b bg-card px-4 py-2.5 sm:px-6">
-          <h1 className="text-lg font-bold tracking-tight">Paperless Insights</h1>
-          <TabsList variant="line" className="max-sm:order-last">
+        <header className="flex items-center gap-x-6 border-b bg-card px-4 py-2 max-sm:gap-x-2 max-sm:px-2 sm:px-6">
+          <h1 className="text-lg font-bold tracking-tight whitespace-nowrap max-sm:sr-only">Paperless Insights</h1>
+          <TabsList variant="line">
             <TabsTrigger value="documents">Documents</TabsTrigger>
-            <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
+            <TabsTrigger value="dashboard">
+              Dashboard
+              {count > 0 && <span className="rounded-full bg-accent px-1.5 text-xs tabular-nums"><span className="sr-only">, needs attention: </span>{formatCount(count)}</span>}
+            </TabsTrigger>
           </TabsList>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-1 max-sm:gap-0">
+            {inbox.length > 0 && (
+              <Button variant="ghost" onClick={() => openReview(inbox[0].id)} aria-label={`Review inbox, ${formatCount(inbox.length)}`} title="Go through the inbox one by one">
+                <Inbox />
+                <span className="max-md:hidden">Inbox {formatCount(inbox.length)}</span>
+              </Button>
+            )}
             <Button variant="ghost" onClick={() => setDialog('report')} aria-label="Report">
               <FileText />
               <span className="max-md:hidden">Report</span>
@@ -209,15 +227,18 @@ function Shell({ actions, error }: { actions: ReactNode; error?: string }) {
           </p>
         )}
         <Problems />
+        <SharedChange />
         <div className="flex min-h-0 flex-1">
           <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-            <ArchiveEdge />
             <FilterBar />
+            <ArchiveEdge />
             {/* Both stay mounted, so switching tabs keeps scroll and selection. */}
-            <TabsContent value="documents" forceMount className="min-h-96 data-[state=inactive]:hidden">
-              <DocumentsGrid />
+            <TabsContent value="documents" forceMount={visited.documents ? true : undefined} className="min-h-96 data-[state=inactive]:hidden">
+              <Suspense fallback={<p className="p-6">Loading documents…</p>}>
+                <DocumentsGrid />
+              </Suspense>
             </TabsContent>
-            <TabsContent value="dashboard" forceMount={dashboardVisited ? true : undefined} className="data-[state=inactive]:hidden">
+            <TabsContent value="dashboard" forceMount={visited.dashboard ? true : undefined} className="data-[state=inactive]:hidden">
               <Suspense fallback={<p className="p-6">Loading dashboard…</p>}>
                 <DashboardPage />
               </Suspense>
@@ -227,8 +248,12 @@ function Shell({ actions, error }: { actions: ReactNode; error?: string }) {
         </div>
       </Tabs>
       <DrillDialog />
-      {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
-      {dialog === 'report' && <ReportDialog onClose={() => setDialog(null)} />}
+      <Suspense>
+        {url.review && <ReviewDialog />}
+        {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
+        {dialog === 'report' && <ReportDialog onClose={() => setDialog(null)} />}
+      </Suspense>
+      <Shortcuts />
       <Toast />
     </>
   )

@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
+import { X } from 'lucide-react'
 import { Check, Field, NumberInput, Select } from '@/components/form'
 import { FilterBuilder } from '@/components/FilterBuilder'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { PreviewProvider, useApp } from '@/context/AppContext'
-import { cardDocuments, currenciesOf, defaultMeasureCurrency, isAdditive, isTime, isWide } from '@/core/aggregate'
-import type { Catalog } from '@/core/catalog'
+import { cardDocuments, currenciesOf, defaultMeasureCurrency, isAdditive, isTime, isWide, noneLabel } from '@/core/aggregate'
+import { optionLabel, type Catalog } from '@/core/catalog'
 import { PERIODS, type Card, type Dimension, type Filter, type Measure, type Period, type Settings } from '@/core/schema'
 import { formatCount } from '@/lib/format'
 import { CardBody } from './CardBody'
@@ -19,6 +20,9 @@ const KINDS: { kind: Card['kind']; label: string }[] = [
   { kind: 'largest', label: 'Largest documents' },
   { kind: 'list', label: 'Document list' },
   { kind: 'calendar', label: 'Activity calendar' },
+  { kind: 'attention', label: 'What needs attention' },
+  { kind: 'deadlines', label: 'Deadlines' },
+  { kind: 'budget', label: 'Budgets' },
   { kind: 'recurring', label: 'Recurring costs' },
   { kind: 'quality', label: 'Metadata quality' },
   { kind: 'text', label: 'Text' },
@@ -29,6 +33,7 @@ const AGG_LABELS: Record<Measure['agg'], string> = {
 const PERIOD_LABELS: Record<Period, string> = { day: 'Day', week: 'Week', month: 'Month', quarter: 'Quarter', year: 'Year', monthOfYear: 'Month of the year' }
 
 function dimensionLabel(dim: Dimension, catalog: Catalog) {
+  if (dim.field === 'flow') return 'income and expenses'
   const name = dim.field.startsWith('set:') ? dim.field.slice(4) : (catalog.byRef.get(dim.field)?.label ?? 'deleted field')
   return isTime(dim, catalog) ? PERIOD_LABELS[dim.period ?? 'month'].toLowerCase() : name.toLowerCase()
 }
@@ -36,7 +41,8 @@ function dimensionLabel(dim: Dimension, catalog: Catalog) {
 function suggestTitle(card: Card, catalog: Catalog): string {
   const { agg, field } = card.measure ?? { agg: 'count' as const }
   const name = catalog.byRef.get(field ?? '')?.label ?? ''
-  const what = agg === 'count' ? 'Documents' : agg === 'sum' ? name : `${AGG_LABELS[agg]} ${name}`
+  const flow = card.flow && { income: 'Income', expenses: 'Expenses', net: 'Income less expenses' }[card.flow]
+  const what = flow && agg === 'sum' ? flow : agg === 'count' ? 'Documents' : agg === 'sum' ? name : `${AGG_LABELS[agg]} ${name}`
   if (card.kind === 'largest') return `Largest documents by ${name}`
   if (card.kind === 'number') return what
   if (card.kind === 'compare') return `${what}, this year and last year`
@@ -47,7 +53,7 @@ function suggestTitle(card: Card, catalog: Catalog): string {
 }
 
 /** Adds what a kind can't do without, keeping everything else. */
-function withNeeds(card: Card, money: string | undefined): Card {
+function withNeeds(card: Card, money: string | undefined, catalog: Catalog, category: string): Card {
   const measure: Measure = card.measure ?? { agg: 'count' }
   const moneyMeasure: Measure = measure.field ? measure : { agg: 'sum', field: money }
   switch (card.kind) {
@@ -58,6 +64,10 @@ function withNeeds(card: Card, money: string | undefined): Card {
     case 'largest':
     case 'recurring':
       return { ...card, measure: { ...moneyMeasure, agg: 'sum' } }
+    case 'budget':
+      return { ...card, measure: { ...moneyMeasure, agg: 'sum' }, groupBy: card.groupBy && !isTime(card.groupBy, catalog) ? card.groupBy : { field: category } }
+    case 'deadlines':
+      return { ...card, dateField: card.dateField ?? catalog.fields.find((f) => f.type === 'date' && f.ref.startsWith('cf:'))?.ref ?? 'created' }
     case 'number':
     case 'compare':
       return { ...card, measure }
@@ -66,16 +76,18 @@ function withNeeds(card: Card, money: string | undefined): Card {
   }
 }
 
-function DimensionInput({ label, value, onChange, settings, catalog, optional }: {
+function DimensionInput({ label, value, onChange, settings, catalog, optional, groupsOnly = false }: {
   label: string
   value: Dimension | undefined
   onChange: (dim: Dimension | undefined) => void
   settings: Settings
   catalog: Catalog
   optional?: string
+  /** Only what has a fixed list of values. */
+  groupsOnly?: boolean
 }) {
   const field = value && catalog.byRef.get(value.field)
-  const known = !value || field || settings.tagSets?.some((s) => `set:${s.name}` === value.field)
+  const known = !value || field || value.field === 'flow' || settings.tagSets?.some((s) => `set:${s.name}` === value.field)
   return (
     <Field label={label}>
       {(id) => (
@@ -94,7 +106,8 @@ function DimensionInput({ label, value, onChange, settings, catalog, optional }:
             {settings.tagSets?.map((s) => (
               <option key={s.name} value={`set:${s.name}`}>{s.name} (tag set)</option>
             ))}
-            {catalog.fields.filter((f) => !['title', 'fileName'].includes(f.ref) && f.type !== 'link').map((f) => (
+            {!groupsOnly && (settings.income || value?.field === 'flow') && <option value="flow">Income and expenses</option>}
+            {catalog.fields.filter((f) => !['title', 'fileName'].includes(f.ref) && f.type !== 'link' && (!groupsOnly || f.type === 'choice' || f.type === 'tags')).map((f) => (
               <option key={f.ref} value={f.ref}>{f.type === 'money' ? `${f.label} (ranges or currency)` : f.label}</option>
             ))}
           </Select>
@@ -122,6 +135,48 @@ function DimensionInput({ label, value, onChange, settings, catalog, optional }:
   )
 }
 
+/** One limit per value, for the values that should have one. */
+function BudgetInputs({ draft, set }: { draft: Card; set: (patch: Partial<Card>) => void }) {
+  const { catalog, settings } = useApp()
+  const ref = draft.groupBy?.field ?? ''
+  const tags = settings.tagSets?.find((s) => `set:${s.name}` === ref)?.tags
+  const field = catalog.byRef.get(tags ? 'tags' : ref)
+  const budgets = draft.budgets ?? []
+  const values = tags ?? field?.options.map((o) => o.id) ?? []
+  const open = values.filter((v) => !budgets.some((b) => b.value === v))
+  const save = (next: typeof budgets) => set({ budgets: next.length ? next : undefined })
+  return (
+    <>
+      <Field label="Per">
+        {(id) => (
+          <Select id={id} value={draft.compare ?? 'year'} onChange={(e) => set({ compare: e.target.value as Card['compare'] })}>
+            <option value="month">Month</option>
+            <option value="quarter">Quarter</option>
+            <option value="year">Year</option>
+          </Select>
+        )}
+      </Field>
+      <DimensionInput label="Limits for" value={draft.groupBy} onChange={(groupBy) => set({ groupBy, budgets: undefined })} settings={settings} catalog={catalog} groupsOnly />
+      <fieldset className="space-y-2">
+        <legend className="mb-1 text-sm font-semibold">Limits</legend>
+        {budgets.map((b, i) => (
+          <div key={b.value} className="flex items-center gap-2 text-sm">
+            <span className="min-w-0 flex-1 break-words">{optionLabel(field, b.value)}</span>
+            <NumberInput aria-label={`Limit for ${optionLabel(field, b.value)}`} min={0} value={b.amount} onChange={(amount) => amount && amount > 0 && save(budgets.with(i, { ...b, amount }))} />
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove limit for ${optionLabel(field, b.value)}`} onClick={() => save(budgets.filter((x) => x !== b))}><X /></Button>
+          </div>
+        ))}
+        {open.length > 0 && (
+          <Select aria-label="Add a limit" className="w-full" value="" onChange={(e) => save([...budgets, { value: e.target.value, amount: 100 }])}>
+            <option value="" disabled>Add a limit for…</option>
+            {open.map((v) => <option key={v} value={v}>{optionLabel(field, v)}</option>)}
+          </Select>
+        )}
+      </fieldset>
+    </>
+  )
+}
+
 export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
   card: Card
   dashboardFilter: Filter
@@ -130,7 +185,7 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
   onClose: () => void
 }) {
   const app = useApp()
-  const { catalog, settings, all, excluded, filtered } = app
+  const { catalog, settings, all, excluded, filtered, textHits, keyFields } = app
   const money = catalog.fields.find((f) => f.type === 'money')?.ref
   // The draft is the stored card itself, so whatever has no input here survives.
   const [draft, setDraft] = useState<Card>(card)
@@ -143,7 +198,7 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
     setDraft(next)
   }
 
-  const ctx = useMemo(() => ({ catalog, settings, all, excluded }), [catalog, settings, all, excluded])
+  const ctx = useMemo(() => ({ catalog, settings, all, excluded, textHits }), [catalog, settings, all, excluded, textHits])
   const pool = useMemo(() => cardDocuments({ ...draft, filter: undefined }, filtered, dashboardFilter, ctx), [draft, filtered, dashboardFilter, ctx])
   const docs = useMemo(() => cardDocuments(draft, filtered, dashboardFilter, ctx), [draft, filtered, dashboardFilter, ctx])
 
@@ -176,8 +231,8 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
             <div className="space-y-4 px-1 pb-2 md:overflow-y-auto">
               <Field label="Kind">
                 {(id) => (
-                  <Select id={id} className="w-full" value={draft.kind} onChange={(e) => setDraft(withNeeds({ ...draft, kind: e.target.value as Card["kind"] }, money))}>
-                    {KINDS.filter((k) => money || !['largest', 'recurring'].includes(k.kind)).map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+                  <Select id={id} className="w-full" value={draft.kind} onChange={(e) => setDraft(withNeeds({ ...draft, kind: e.target.value as Card["kind"] }, money, catalog, keyFields.category ?? 'correspondent'))}>
+                    {KINDS.filter((k) => money || !['largest', 'recurring', 'budget'].includes(k.kind)).map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
                   </Select>
                 )}
               </Field>
@@ -207,7 +262,7 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
                   )}
                 </Field>
               )}
-              {(draft.kind === 'largest' || draft.kind === 'recurring') && (
+              {['largest', 'recurring', 'budget'].includes(draft.kind) && (
                 <Field label="Amount">
                   {(id) => (
                     <Select id={id} value={measure.field ?? ''} onChange={(e) => set({ measure: { agg: 'sum', field: e.target.value }, currency: undefined })}>
@@ -229,6 +284,43 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
                     </Select>
                   )}
                 </Field>
+              )}
+
+              {(measures || draft.kind === 'largest') && isMoney && (settings.income || draft.flow) && (
+                <Field label="Income and expenses">
+                  {(id) => (
+                    <Select id={id} value={draft.flow ?? ''} onChange={(e) => set({ flow: (e.target.value || undefined) as Card['flow'] })}>
+                      <option value="">All together</option>
+                      <option value="income">Only income</option>
+                      <option value="expenses">Only expenses</option>
+                      {measure.agg === 'sum' && draft.kind !== 'largest' && <option value="net">Income less expenses</option>}
+                    </Select>
+                  )}
+                </Field>
+              )}
+
+              {draft.kind === 'budget' && <BudgetInputs draft={draft} set={set} />}
+              {draft.kind === 'deadlines' && (
+                <>
+                  <Field label="Date">
+                    {(id) => <Select id={id} value={draft.dateField ?? ''} onChange={(e) => set({ dateField: e.target.value })}>{dates.map((f) => <option key={f.ref} value={f.ref}>{f.label}</option>)}</Select>}
+                  </Field>
+                  <Field label="Notice period">
+                    {(id) => (
+                      <div className="flex flex-wrap gap-2">
+                        <Select id={id} value={draft.noticeField ?? ''} onChange={(e) => set({ noticeField: e.target.value || undefined, ...(!e.target.value && { noticeUnit: undefined }) })}>
+                          <option value="">None</option>
+                          {catalog.fields.filter((f) => f.type === 'number' && f.ref.startsWith('cf:')).map((f) => <option key={f.ref} value={f.ref}>As in {f.label}</option>)}
+                        </Select>
+                        {draft.noticeField && (
+                          <Select aria-label="Unit of the notice period" value={draft.noticeUnit ?? 'months'} onChange={(e) => set({ noticeUnit: e.target.value as Card['noticeUnit'] })}>
+                            {['days', 'weeks', 'months'].map((u) => <option key={u} value={u}>in {u}</option>)}
+                          </Select>
+                        )}
+                      </div>
+                    )}
+                  </Field>
+                </>
               )}
 
               {groups && (
@@ -311,24 +403,46 @@ export function CardDialog({ card, dashboardFilter, isNew, onSave, onClose }: {
                 </fieldset>
               )}
 
-              {(draft.kind === 'chart' || draft.kind === 'largest' || draft.kind === 'list') && !time && (
+              {['chart', 'largest', 'list', 'deadlines'].includes(draft.kind) && !(draft.kind === 'chart' && time) && (
                 <Field label="How many">
                   {(id) => <NumberInput id={id} min={1} step={1} placeholder="10" value={draft.limit} onChange={(n) => set({ limit: n && n >= 1 ? Math.round(n) : undefined })} />}
                 </Field>
               )}
               {groups && (
                 <div className="space-y-1.5">
-                  {!time && <Check label="Sort by name instead of size" checked={draft.sort === 'label'} onChange={(on) => set({ sort: on ? 'label' : undefined })} />}
+                  {!time && (
+                    <Field label="Order">
+                      {(id) => (
+                        <Select id={id} value={draft.sort ?? ''} onChange={(e) => set({ sort: (e.target.value || undefined) as Card['sort'] })}>
+                          {draft.groupBy?.field.startsWith('set:') ? <><option value="">As in the tag set</option><option value="value">By size</option></> : <option value="">By size</option>}
+                          <option value="label">By name</option>
+                        </Select>
+                      )}
+                    </Field>
+                  )}
                   {!time && draft.kind === 'chart' && <Check label="Leave out “Other”" checked={draft.hideOther ?? false} onChange={(hideOther) => set({ hideOther })} />}
-                  <Check label="Leave out “No value”" checked={draft.hideNone ?? false} onChange={(hideNone) => set({ hideNone })} />
+                  <Check label={`Leave out “${draft.groupBy ? noneLabel(draft.groupBy, catalog) : 'No value'}”`} checked={draft.hideNone ?? false} onChange={(hideNone) => set({ hideNone })} />
                   {additive && <Check label="Show shares of the total" checked={draft.share ?? false} onChange={(share) => set({ share })} />}
                   {additive && time && <Check label="Add up over time" checked={draft.running ?? false} onChange={(running) => set({ running })} />}
                 </div>
               )}
+              {draft.kind === 'chart' && <Check label="Show as a table" checked={draft.asTable ?? false} onChange={(asTable) => set({ asTable })} />}
+              {((draft.kind === 'chart' && draft.visual !== 'pie') || draft.kind === 'compare') && !draft.asTable && (
+                <Check label="Cut off single bars that dwarf all others" checked={draft.capAxis ?? false} onChange={(capAxis) => set({ capAxis })} />
+              )}
+              {measures && ['count', 'filled'].includes(measure.agg) && (excluded.size > 0 || draft.skipExcluded) && (
+                <Check label="Leave out documents that totals leave out" checked={draft.skipExcluded ?? false} onChange={(skipExcluded) => set({ skipExcluded })} />
+              )}
+              {!['text', 'quality', 'recurring'].includes(draft.kind) && (
+                <Field label="Text when nothing matches">
+                  {(id) => <Input id={id} className="bg-card" placeholder="For example: Nothing overdue" value={draft.emptyText ?? ''} onChange={(e) => set({ emptyText: e.target.value || undefined })} />}
+                </Field>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Width">
                   {(id) => (
-                    <Select id={id} className="w-full" value={isWide(draft) ? 'full' : 'half'} onChange={(e) => set({ width: e.target.value as Card['width'] })}>
+                    <Select id={id} className="w-full" value={isWide(draft) ? 'full' : (draft.width ?? 'half')} onChange={(e) => set({ width: e.target.value as Card['width'] })}>
+                      <option value="third">A third</option>
                       <option value="half">Half</option>
                       <option value="full">Full</option>
                     </Select>

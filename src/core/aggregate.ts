@@ -1,8 +1,9 @@
 import type { NormalizedDocument } from '@/models/document'
 import { dateOf, idsOf, isEmpty, numberOf, optionLabel, textOf, type Catalog } from './catalog'
 import { fittingPeriod, periodLabel, periodsBetween, periodStart, shift, today } from './dates'
-import { applyFilter } from './filter'
-import type { Card, Dimension, Filter, Measure, Period, Settings } from './schema'
+import { isIncome } from './drill'
+import { applyFilter, searchDocuments, type TextHits } from './filter'
+import type { Card, Dimension, Filter, Measure, Period, Settings, View } from './schema'
 import { addUp, rateFor, type Entry, type Rate } from './totals'
 import { formatCount, formatNumber } from '@/lib/format'
 
@@ -19,6 +20,8 @@ export interface Context {
   all: NormalizedDocument[]
   /** IDs left out of totals. */
   excluded: Set<number>
+  /** What Paperless found in the text of documents, by search. */
+  textHits?: TextHits
 }
 
 export interface Cell {
@@ -39,6 +42,8 @@ export interface Panel {
   total: Cell
 }
 export interface Note {
+  /** What it is about, so that a dashboard can say the same thing once for all cards. */
+  kind: 'excluded' | 'counted' | 'without' | 'rate' | 'currency' | 'period' | 'other' | 'none' | 'complete' | 'zero' | 'multiple'
   text: string
   /** The documents it is about, to open them. */
   entries?: Entry[]
@@ -51,18 +56,38 @@ export interface Result {
   isMoney: boolean
   /** After switching to a coarser one if needed. */
   period?: Period
-  converted?: { base: string; rates: Rate[] }
+  converted?: Conversion
+}
+export interface Conversion {
+  base: string
+  rates: Rate[]
+  /** Months without a rate of their own, although the currency has monthly ones. */
+  fallback: { currency: string; months: string[] }[]
 }
 
 export const isTime = (dim: Dimension | undefined, catalog: Catalog) =>
   dim !== undefined && catalog.byRef.get(dim.field)?.type === 'date'
-/** In a fixed order of its own, rather than ranked by size. */
 /** Tables and overviews need the whole row unless told otherwise. */
 export const isWide = (card: Card) =>
-  card.width === 'full' || (card.width === undefined && ['pivot', 'quality', 'calendar', 'recurring'].includes(card.kind))
+  card.width === 'full' || (card.width === undefined && ['pivot', 'quality', 'calendar', 'recurring', 'attention', 'deadlines'].includes(card.kind))
 
+/** In a fixed order of its own, rather than ranked by size. */
 export const isOrdered = (dim: Dimension | undefined, catalog: Catalog) =>
   isTime(dim, catalog) || (dim?.breaks?.length ?? 0) > 0
+
+/** Groups with an order someone chose: a tag set keeps the order of its tags. */
+function chosenOrder(dim: Dimension, settings: Settings): string[] | undefined {
+  if (dim.field === 'flow') return ['income', 'expenses']
+  return dim.field.startsWith('set:') ? settings.tagSets?.find((s) => `set:${s.name}` === dim.field)?.tags : undefined
+}
+
+/** Names what is missing: "No Category" says more than "No value". */
+export function noneLabel(dim: Dimension, catalog: Catalog): string {
+  if (dim.field.startsWith('set:')) return `None of ${dim.field.slice(4)}`
+  if (dim.field === 'missing') return 'Complete'
+  return `No ${catalog.byRef.get(dim.field)?.label ?? 'value'}`
+}
+
 /** Averages and the like can't be stacked, shared out or added up over time. */
 export const isAdditive = (measure: Measure) => ['count', 'sum', 'filled'].includes(measure.agg)
 
@@ -107,6 +132,9 @@ export function keysOf(doc: NormalizedDocument, dim: Dimension, ctx: Context): K
     return doc.tags
       .filter((t) => set?.tags.includes(String(t.id)))
       .map((t) => ({ key: String(t.id), label: t.name }))
+  }
+  if (dim.field === 'flow') {
+    return [isIncome(doc, settings, catalog) ? { key: 'income', label: 'Income' } : { key: 'expenses', label: 'Expenses' }]
   }
   const field = catalog.byRef.get(dim.field)
   switch (field?.type) {
@@ -165,8 +193,8 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
   const notes: Note[] = []
 
   const exists = (ref: string) =>
-    ref.startsWith('set:') ? settings.tagSets?.some((s) => `set:${s.name}` === ref) : catalog.byRef.has(ref)
-  const missing = [groupBy?.field, splitBy?.field, measure.field, card.dateField, ...filterFields(card.filter ?? [])]
+    ref.startsWith('set:') ? settings.tagSets?.some((s) => `set:${s.name}` === ref) : ref === 'flow' ? !!settings.income?.length : catalog.byRef.has(ref)
+  const missing = [card.flow && 'flow', groupBy?.field, splitBy?.field, measure.field, card.dateField, ...filterFields(card.filter ?? [])]
     .filter((ref): ref is string => ref !== undefined)
     .filter((ref) => !exists(ref))
   const valueField = measure.agg === 'count' ? undefined : catalog.byRef.get(measure.field ?? '')
@@ -189,23 +217,42 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
   // ---- which documents count, and for how much
   type Amount = Entry & { currency: string | null }
   let amounts: Amount[] = []
+  const left: Entry[] = []
+  if (!isMoney) {
+    const uncounted = docs.filter((d) => ctx.excluded.has(d.id))
+    if (card.skipExcluded) {
+      docs = docs.filter((d) => !ctx.excluded.has(d.id))
+      left.push(...uncounted.map((doc) => ({ doc, value: 0 })))
+    } else if (uncounted.length) {
+      notes.push({
+        kind: 'counted',
+        text: `${formatCount(uncounted.length)} of these ${uncounted.length === 1 ? 'is' : 'are'} left out of totals`,
+        entries: uncounted.map((doc) => ({ doc, value: 0 })),
+      })
+    }
+  }
   if (!valueField) {
     amounts = docs.map((doc) => ({ doc, value: 1, currency: null }))
   } else {
     const without: Entry[] = []
-    const left: Entry[] = []
     for (const doc of docs) {
       const amount = numberOf(doc, valueField.ref)
       if (measure.agg === 'filled') {
         if (!isEmpty(doc, valueField)) amounts.push({ doc, value: 1, currency: null })
       } else if (!amount) without.push({ doc, value: 0 })
       else if (isMoney && ctx.excluded.has(doc.id)) left.push({ doc, value: 0 })
-      else amounts.push({ doc, ...amount })
+      else amounts.push({ doc, currency: amount.currency, value: card.flow === 'net' && !isIncome(doc, settings, catalog) ? -amount.value : amount.value })
     }
-    if (left.length)
-      notes.push({ text: `${plural(left.length, 'document')} excluded from totals`, entries: left })
     if (without.length)
-      notes.push({ text: `${plural(without.length, 'document')} without ${valueField.label}`, entries: without })
+      notes.push({ kind: 'without', text: `${plural(without.length, 'document')} without ${valueField.label}`, entries: without })
+  }
+
+  if (left.length) notes.unshift({ kind: 'excluded', text: `${plural(left.length, 'document')}${isMoney ? ` with ${valueField.label}` : ''} left out of totals`, entries: left })
+  if (groupBy?.field === 'missing' && card.hideNone) {
+    // Nothing is missing from these, so they are no part of the number.
+    const complete = amounts.filter((a) => a.doc.gaps.length === 0)
+    amounts = amounts.filter((a) => a.doc.gaps.length > 0)
+    if (complete.length) notes.push({ kind: 'complete', text: `${formatCount(complete.length)} ${complete.length === 1 ? 'is' : 'are'} complete`, entries: complete })
   }
 
   // ---- one unit per panel
@@ -220,6 +267,8 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
     } else if (card.currency === 'base' && settings.baseCurrency) {
       const base = settings.baseCurrency
       const used = new Map<string, Rate>()
+      const monthly = new Set(settings.rates?.filter((r) => r.period?.length === 7).map((r) => r.currency))
+      const fallback = new Map<string, Set<string>>()
       const done: Amount[] = []
       const failed: Entry[] = []
       for (const a of amounts) {
@@ -228,13 +277,22 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
           failed.push(a)
           continue
         }
-        if (a.currency !== base) used.set(`${rate.currency} ${rate.period}`, rate)
+        if (a.currency !== base) {
+          used.set(`${rate.currency} ${rate.period ?? ''}`, rate)
+          if (monthly.has(rate.currency) && rate.period?.length !== 7) {
+            fallback.set(rate.currency, (fallback.get(rate.currency) ?? new Set()).add(a.doc.createdDate?.slice(0, 7) ?? 'no date'))
+          }
+        }
         // Rounded per document, so the parts add up to the whole.
         done.push({ doc: a.doc, currency: base, value: Math.round(a.value * rate.rate * 100) / 100 })
       }
       if (failed.length)
-        notes.push({ text: `${plural(failed.length, 'document')} without an exchange rate not included`, entries: failed })
-      converted = { base, rates: [...used.values()] }
+        notes.push({ kind: 'rate', text: `${plural(failed.length, 'document')} without an exchange rate not included`, entries: failed })
+      converted = {
+        base,
+        rates: [...used].sort(([a], [b]) => a.localeCompare(b)).map(([, rate]) => rate),
+        fallback: [...fallback].map(([currency, months]) => ({ currency, months: [...months].sort() })),
+      }
       perCurrency = [[base, done]]
     } else {
       const wanted = card.currency && card.currency !== 'base' ? card.currency : (ranked[0]?.[0] ?? null)
@@ -242,6 +300,7 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
       const others = ranked.filter(([currency]) => currency !== wanted).flatMap(([, list]) => list)
       if (others.length)
         notes.push({
+          kind: 'currency',
           text: `${plural(others.length, 'document')} in other currencies not included`,
           entries: others,
         })
@@ -254,7 +313,7 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
     const wanted = dim.period ?? 'month'
     const days = amounts.map((a) => dateOf(a.doc, dim.field)).filter((d) => d !== null)
     const period = fittingPeriod(days, wanted, max)
-    if (period !== wanted) notes.push({ text: `Shown by ${period}, because there are too many ${wanted}s to show each` })
+    if (period !== wanted) notes.push({ kind: 'period', text: `Shown by ${period}, because there are too many ${wanted}s to show each` })
     return { ...dim, period }
   }
   const isLine = card.visual === 'line' || card.visual === 'area'
@@ -268,7 +327,7 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
     for (const entry of entries) {
       const keys = keysOf(entry.doc, dim, ctx)
       if (keys.length > 1) multiple = true
-      for (const { key, label } of keys.length ? keys : [{ key: NONE, label: 'No value' }]) {
+      for (const { key, label } of keys.length ? keys : [{ key: NONE, label: noneLabel(dim, catalog) }]) {
         const found = groups.get(key)
         if (found) found.entries.push(entry)
         else groups.set(key, { key, label, entries: [entry] })
@@ -288,6 +347,8 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
   /** Sorts, fills gaps in time and folds the tail into "Other". */
   const arrange = (groups: Map<string, Keyed & { entries: Amount[] }>, dim: Dimension, limit: number, isSplit: boolean) => {
     const none = groups.get(NONE)
+    const chosen = card.sort ? undefined : chosenOrder(dim, settings)
+    const inOrder = (a: Keyed, b: Keyed) => chosen!.indexOf(a.key) - chosen!.indexOf(b.key)
     groups.delete(NONE)
     let list = [...groups.values()]
     let other: Amount[] = []
@@ -317,7 +378,8 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
       // A document with a tag above the cut is already shown there.
       if (isAdditive(measure)) other = tail.flatMap((g) => g.entries)
     }
-    if (card.kind !== 'compare' && !isSplit && !isOrdered(dim, catalog)) {
+    if (chosen) list.sort(inOrder)
+    else if (card.kind !== 'compare' && !isSplit && !isOrdered(dim, catalog)) {
       list.sort((a, b) =>
         card.sort === 'label'
           ? a.label.localeCompare(b.label, undefined, { numeric: true })
@@ -331,7 +393,7 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
       else hidden.zero.push(...entries)
     }
     extra(OTHER, isTime(dim, catalog) ? 'Earlier' : 'Other', other, card.hideOther, hidden.other)
-    extra(NONE, 'No value', none?.entries ?? [], card.hideNone, hidden.none)
+    extra(NONE, noneLabel(dim, catalog), none?.entries ?? [], card.hideNone, hidden.none)
     return list
   }
 
@@ -389,11 +451,11 @@ export function computeResult(docs: NormalizedDocument[], card: Card, ctx: Conte
   }
 
   const count = (list: Entry[]) => plural(new Set(list.map((e) => e.doc.id)).size, 'document')
-  if (hidden.other.length) notes.push({ text: `${count(hidden.other)} in smaller groups not shown`, entries: hidden.other })
-  if (hidden.none.length) notes.push({ text: `${count(hidden.none)} without a group not shown`, entries: hidden.none })
-  if (hidden.zero.length) notes.push({ text: `${count(hidden.zero)} in groups that add up to zero not shown`, entries: hidden.zero })
+  if (hidden.other.length) notes.push({ kind: 'other', text: `${count(hidden.other)} in smaller groups not shown`, entries: hidden.other })
+  if (hidden.none.length) notes.push({ kind: 'none', text: `${count(hidden.none)} without a group not shown`, entries: hidden.none })
+  if (hidden.zero.length) notes.push({ kind: 'zero', text: `${count(hidden.zero)} in groups that add up to zero not shown`, entries: hidden.zero })
   if (multiple && isAdditive(measure))
-    notes.push({ text: 'Documents in several groups count in each, so the parts add up to more than the total' })
+    notes.push({ kind: 'multiple', text: 'Documents in several groups count in each, so the parts add up to more than the total' })
 
   return { panels, notes, missing, isMoney, converted, period: groupBy?.period }
 }
@@ -402,11 +464,22 @@ export function filterFields(filter: Filter): string[] {
   return filter.flatMap((clause) => ('any' in clause ? clause.any.map((c) => c.field) : [clause.field]))
 }
 
+/** Setups may name a view instead of giving its ID. */
+export const findView = (settings: Settings, ref: string | undefined): View | undefined =>
+  ref === undefined ? undefined : (settings.views?.find((v) => v.id === ref) ?? settings.views?.find((v) => v.name === ref))
+
+/** The same documents for a view wherever it is used: page, card or report. */
+export const viewDocuments = (docs: NormalizedDocument[], view: Pick<View, 'filter' | 'search' | 'inText'>, ctx: Context) =>
+  searchDocuments(applyFilter(docs, view.filter, ctx.catalog), view.search ?? '', ctx.all, view.inText ? ctx.textHits : undefined)
+
 /** The documents a card is about, given what the page currently shows. */
 export function cardDocuments(card: Card, page: NormalizedDocument[], dashboard: Filter, ctx: Context): NormalizedDocument[] {
   let docs = card.ignorePage ? ctx.all : applyFilter(page, dashboard, ctx.catalog)
-  const view = card.view ? ctx.settings.views?.find((v) => v.id === card.view) : undefined
-  if (view) docs = applyFilter(docs, view.filter, ctx.catalog)
+  const view = findView(ctx.settings, card.view)
+  if (view) docs = viewDocuments(docs, view, ctx)
+  if ((card.flow === 'income' || card.flow === 'expenses') && ctx.settings.income?.length) {
+    docs = docs.filter((d) => isIncome(d, ctx.settings, ctx.catalog) === (card.flow === 'income'))
+  }
   return applyFilter(docs, card.filter ?? [], ctx.catalog)
 }
 
@@ -441,3 +514,13 @@ export function colorSlots(dim: Dimension, segments: { key: string }[], ctx: Con
   return slots
 }
 const byKeyOnly = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key)
+
+/**
+ * Where to cut an axis so that a few giants don't flatten everything else:
+ * a quarter above the largest ordinary value, or null if nothing stands out.
+ */
+export function axisCap(values: number[]): number | null {
+  const sorted = values.map(Math.abs).filter((v) => v > 0).sort((a, b) => b - a)
+  for (let i = Math.min(2, sorted.length - 2); i >= 0; i--) if (sorted[i] > sorted[i + 1] * 2) return sorted[i + 1] * 1.25
+  return null
+}

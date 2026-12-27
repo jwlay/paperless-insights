@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import '@/grid/setup'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import { themeQuartz } from 'ag-grid-community'
 import type { CellKeyDownEvent, ColDef, FullWidthCellKeyDownEvent, GridApi, RowClassRules } from 'ag-grid-community'
 import { ChevronDown } from 'lucide-react'
 import { Popover } from 'radix-ui'
+import { NothingFound } from '@/components/FilterBar'
 import { Check } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { useApp } from '@/context/AppContext'
@@ -56,7 +58,6 @@ function PhoneList({ docs, moneyRef }: { docs: NormalizedDocument[]; moneyRef: s
   const { select } = useApp()
   const [shown, setShown] = useState(PHONE_PAGE)
   const ids = useMemo(() => docs.map((d) => d.id), [docs])
-  if (docs.length === 0) return <p>No documents match these filters.</p>
   return (
     <>
       <ul className="divide-y border-y bg-card">
@@ -81,15 +82,20 @@ function PhoneList({ docs, moneyRef }: { docs: NormalizedDocument[]; moneyRef: s
 }
 
 export function DocumentsGrid() {
-  const { all, filtered, catalog, settings, excluded, columns, setColumns, sort, setSort, select } = useApp()
+  const { all, filtered, catalog, settings, excluded, columns, setColumns, sort, setSort, select, selected, url, keyFields, openSender } = useApp()
   const api = useRef<GridApi<NormalizedDocument> | null>(null)
   const isPhone = useIsPhone()
   const [ticked, setTicked] = useState<Set<number>>(new Set())
 
-  const arranged = useMemo(() => arrangeColumns(catalog, all, columns), [catalog, all, columns])
-  const columnDefs = useMemo(() => buildColumnDefs(arranged, columns, sort), [arranged, columns, sort])
+  const arranged = useMemo(() => arrangeColumns(catalog, all, columns, keyFields), [catalog, all, columns, keyFields])
+  const beside = !!selected && !url.list && !url.sender && !url.review
+  const columnDefs = useMemo(() => buildColumnDefs(arranged, columns, sort, beside ? keyFields : undefined), [arranged, columns, sort, beside, keyFields])
   const hiddenTags = useMemo(() => new Set(settings.hiddenTags), [settings.hiddenTags])
-  const context = useMemo(() => ({ hiddenTags }), [hiddenTags])
+  const sender = useRef(openSender)
+  useEffect(() => {
+    sender.current = openSender
+  })
+  const context = useMemo(() => ({ hiddenTags, openSender: (id: string) => sender.current(id) }), [hiddenTags])
   const visible = arranged.filter((c) => c.visible).map((c) => c.field)
 
   // Ticked rows that a filter has hidden don't count.
@@ -107,7 +113,14 @@ export function DocumentsGrid() {
     if (doc) select(doc.id, inOrder().map((d) => d.id))
   }
   const phoneDocs = useMemo(() => (isPhone ? sortDocuments(filtered, catalog, sort) : []), [isPhone, filtered, catalog, sort])
-  const moneyRef = arranged.find((c) => c.field.type === 'money')?.field.ref
+
+  // An open document follows the arrow keys through the table.
+  const follow = useCallback(
+    (doc: NormalizedDocument | undefined) => {
+      if (doc && doc.id !== selected?.id) select(doc.id)
+    },
+    [select, selected],
+  )
 
   return (
     <div className="flex h-full flex-col gap-3 px-4 pb-4 sm:px-6">
@@ -134,8 +147,10 @@ export function DocumentsGrid() {
         </Button>
       </div>
 
-      {isPhone ? (
-        <PhoneList docs={phoneDocs} moneyRef={moneyRef} />
+      {filtered.length === 0 ? (
+        <NothingFound />
+      ) : isPhone ? (
+        <PhoneList docs={phoneDocs} moneyRef={keyFields.money} />
       ) : (
         <div className="min-h-0 flex-1">
           <AgGridReact<NormalizedDocument>
@@ -173,13 +188,15 @@ export function DocumentsGrid() {
               }
             }}
             onRowClicked={(e) => {
-              // The link opens Paperless and the checkbox selects, neither the panel.
-              if (!(e.event?.target as HTMLElement | null)?.closest('a, input')) open(e.data)
+              // Links, checkboxes and senders have a purpose of their own.
+              if (!(e.event?.target as HTMLElement | null)?.closest('a, input, button')) open(e.data)
+            }}
+            onCellFocused={(e) => {
+              if (beside && e.rowIndex !== null && document.activeElement?.closest('.ag-cell')) follow(e.api.getDisplayedRowAtIndex(e.rowIndex)?.data)
             }}
             onCellKeyDown={(e: CellKeyDownEvent<NormalizedDocument> | FullWidthCellKeyDownEvent<NormalizedDocument>) => {
               if ((e.event as KeyboardEvent | null)?.key === 'Enter') open(e.data)
             }}
-            overlayNoRowsTemplate="No documents match these filters."
           />
         </div>
       )}

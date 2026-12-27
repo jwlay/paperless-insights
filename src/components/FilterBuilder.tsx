@@ -26,14 +26,17 @@ function freshCondition(field: Field): Condition {
 }
 
 function ConditionEditor({ condition, onChange, docs }: { condition: Condition; onChange: (c: Condition) => void; docs: NormalizedDocument[] }) {
-  const { catalog } = useApp()
+  const { catalog, settings } = useApp()
   const field = catalog.byRef.get(condition.field)
+  const chosen = condition.values
   const options = useMemo(() => {
     if (!field?.options.length) return []
     const counts = new Map<string, number>()
+    const hidden = new Set(field.type === 'tags' ? settings.hiddenTags : [])
     for (const doc of docs) for (const id of idsOf(doc, field.ref)) counts.set(id, (counts.get(id) ?? 0) + 1)
-    return field.options.map((o) => ({ ...o, count: counts.get(o.id) ?? 0 }))
-  }, [field, docs])
+    // Chosen earlier or typed into a link, a hidden tag still has to be removable.
+    return field.options.filter((o) => !hidden.has(o.id) || chosen?.includes(o.id)).map((o) => ({ ...o, count: counts.get(o.id) ?? 0 }))
+  }, [field, docs, settings.hiddenTags, chosen])
   const set = (patch: Partial<Condition>) => onChange({ ...condition, ...patch })
   const currencies = field?.type === 'money' ? currenciesOf(docs, field.ref) : []
 
@@ -157,7 +160,7 @@ const POPOVER = 'z-50 max-h-(--radix-popover-content-available-height) w-88 max-
  * One removable label per condition, each opening its editor, and a way to add
  * more. Only finished conditions are passed on, so choosing never empties the page.
  */
-export function FilterBuilder({ filter, onChange, docs, addLabel = 'Add filter' }: { filter: Filter; onChange: (filter: Filter) => void; docs: NormalizedDocument[]; addLabel?: string }) {
+export function FilterBuilder({ filter, onChange, docs, addLabel = 'Add filter', slim = false }: { slim?: boolean; filter: Filter; onChange: (filter: Filter) => void; docs: NormalizedDocument[]; addLabel?: string }) {
   const { catalog } = useApp()
   const [draft, setDraft] = useState<{ index: number; clause: Clause } | null>(null)
   const shown = draft ? filter.toSpliced(draft.index, 1, draft.clause) : filter
@@ -174,12 +177,12 @@ export function FilterBuilder({ filter, onChange, docs, addLabel = 'Add filter' 
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={cn('flex flex-wrap items-center gap-2', slim && 'max-sm:contents')}>
       {shown.map((clause, i) => {
         const text = describeClause(clause, catalog)
         return (
           <Popover.Root key={i} modal open={draft?.index === i} onOpenChange={(open) => (open ? setDraft({ index: i, clause }) : close())}>
-            <span className="inline-flex max-w-full items-center rounded-lg border border-primary/40 bg-accent text-sm">
+            <span className={cn('inline-flex max-w-full items-center rounded-lg border border-primary/40 bg-accent text-sm', slim && 'max-sm:order-1')}>
               <Popover.Trigger className="min-w-0 truncate rounded-l-lg py-1 pl-2.5 text-left hover:underline">{text}</Popover.Trigger>
               <button
                 type="button"
@@ -204,7 +207,7 @@ export function FilterBuilder({ filter, onChange, docs, addLabel = 'Add filter' 
       })}
       <Button type="button" variant="outline" onClick={() => edit(filter.length, freshCondition(catalog.fields[0]))}>
         <Plus />
-        {addLabel}
+        <span className={cn(slim && 'max-sm:sr-only')}>{addLabel}</span>
       </Button>
     </div>
   )

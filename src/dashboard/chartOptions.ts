@@ -1,5 +1,5 @@
 import type { EChartsOption } from 'echarts'
-import { NONE, OTHER, colorSlots, isAdditive, isOrdered, isTime, type Context, type Panel, type Result } from '@/core/aggregate'
+import { NONE, OTHER, axisCap, colorSlots, isAdditive, isOrdered, isTime, type Context, type Panel, type Result } from '@/core/aggregate'
 import type { Card } from '@/core/schema'
 import { formatCompact, formatCount, formatMoney, formatNumber, formatPercent } from '@/lib/format'
 
@@ -20,11 +20,11 @@ const DARK: typeof LIGHT = {
 export const paletteFor = (dark: boolean) => (dark ? DARK : LIGHT)
 export type Palette = typeof LIGHT
 
-/** Writes a value the way the card means it. */
-export function valueFormat(card: Card, result: Result, panel: Panel): (value: number | null) => string {
+/** Writes a value the way the card means it; `bare` where the currency is already named nearby. */
+export function valueFormat(card: Card, result: Result, panel: Panel, bare = false): (value: number | null) => string {
   const total = panel.total.value ?? 0
   const plain = (v: number) =>
-    result.isMoney ? formatMoney(v, panel.currency) : card.measure?.agg === undefined || ['count', 'filled'].includes(card.measure.agg) ? formatCount(v) : formatNumber(v)
+    result.isMoney ? formatMoney(v, bare ? null : panel.currency) : card.measure?.agg === undefined || ['count', 'filled'].includes(card.measure.agg) ? formatCount(v) : formatNumber(v)
   return (v) => (v == null ? '' : card.share && total ? formatPercent(v / total) : plain(v))
 }
 
@@ -55,6 +55,8 @@ export function autoHeight(card: Card, panel: Panel, ctx: Context): number {
 export function chartOption(card: Card, result: Result, panel: Panel, ctx: Context, dark: boolean): EChartsOption {
   const p = paletteFor(dark)
   const format = valueFormat(card, result, panel)
+  const short = valueFormat(card, result, panel, true)
+  const cap = card.capAxis ? axisCap(panel.marks.map((m) => m.value ?? 0)) : null
   const shape = drawnAs(card, panel, ctx)
   const horizontal = shape === 'bar'
   const { marks, segments } = panel
@@ -120,8 +122,9 @@ export function chartOption(card: Card, result: Result, panel: Panel, ctx: Conte
     show: !horizontal || segments.length > 0,
     axisLabel: { color: p.muted, formatter: compact },
     splitLine: { lineStyle: { color: p.grid } },
+    ...(cap !== null && { min: (v: { min: number }) => (v.min < -cap ? -cap : (null as unknown as number)) }),
     // Without headroom the label of the longest bar would be cut off.
-    max: (v: { max: number }) => (horizontal && !segments.length && v.max > 0 ? v.max * 1.02 : (null as unknown as number)),
+    max: (v: { max: number }) => cap !== null && v.max > cap ? cap : (horizontal && !segments.length && v.max > 0 ? v.max * 1.02 : (null as unknown as number)),
   }
   const lineLook = {
     lineStyle: { width: 2 },
@@ -156,7 +159,7 @@ export function chartOption(card: Card, result: Result, panel: Panel, ctx: Conte
           })),
           ...(line
             ? lineLook
-            : { barMaxWidth: horizontal ? 14 : 28, label: { show: horizontal, color: p.ink, formatter: (d: { value?: unknown }) => format(Number(d.value)) } }),
+            : { barMaxWidth: horizontal ? 14 : 28, label: { show: horizontal, color: p.ink, formatter: (d: { value?: unknown }) => `${short(Number(d.value))}${cap !== null && Math.abs(Number(d.value)) > cap ? ' (cut off)' : ''}` } }),
         },
       ]
 
@@ -165,7 +168,7 @@ export function chartOption(card: Card, result: Result, panel: Panel, ctx: Conte
     tooltip: { ...base.tooltip, trigger: 'axis', axisPointer: { type: line ? 'line' : 'shadow' } },
     grid: {
       left: 8,
-      right: horizontal && !segments.length ? 96 : 12,
+      right: horizontal && !segments.length ? (cap !== null ? 130 : 96) : 12,
       top: segments.length ? 34 : 10,
       bottom: 6,
       containLabel: true,

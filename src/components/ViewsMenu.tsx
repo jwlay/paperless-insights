@@ -36,6 +36,7 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
             const view: View = {
               id: newId(), name: name.trim(), filter: url.filter,
               ...(url.search && { search: url.search }),
+              ...(url.search && url.inText && { inText: true }),
               ...(sort?.length && { sort }),
               ...(keepColumns && { columns }),
             }
@@ -104,14 +105,14 @@ export function ViewsMenu() {
   const [dialog, setDialog] = useState<'save' | 'manage' | null>(null)
   const views = settings.views ?? []
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
-  const modified = view !== undefined && !(same(view.filter, url.filter) && (view.search ?? '') === url.search && same(view.sort, sort))
+  const modified = view !== undefined && !(same(view.filter, url.filter) && (view.search ?? '') === url.search && !view.inText === !url.inText && same(view.sort, sort))
   const hasInbox = catalog.tags.some((t) => t.isInbox)
 
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" className="max-w-64">
+          <Button variant="outline" className="max-w-64 max-sm:max-w-28">
             <span className="truncate">{view ? `View: ${view.name}${modified ? ' (changed)' : ''}` : 'Views'}</span>
             <ChevronDown />
           </Button>
@@ -119,7 +120,7 @@ export function ViewsMenu() {
         <DropdownMenuContent align="start" className="w-72">
           <DropdownMenuItem onSelect={clearFilters}>All documents</DropdownMenuItem>
           {BUILT_IN.filter((v) => v.id !== 'inbox' || hasInbox).map((v) => (
-            <DropdownMenuItem key={v.id} onSelect={() => setUrl({ filter: builtInFilter(v.id, catalog), search: '', view: undefined })}>
+            <DropdownMenuItem key={v.id} onSelect={() => setUrl({ filter: builtInFilter(v.id, catalog), search: '', inText: undefined, view: undefined })}>
               {v.label}
             </DropdownMenuItem>
           ))}
@@ -140,7 +141,7 @@ export function ViewsMenu() {
             <DropdownMenuItem
               onSelect={() =>
                 updateSettings(
-                  { views: views.map((v) => (v.id === view.id ? { id: v.id, name: v.name, filter: url.filter, ...(url.search && { search: url.search }), ...(sort?.length && { sort }), ...(v.columns && { columns: v.columns }) } : v)) },
+                  { views: views.map((v) => (v.id === view.id ? { id: v.id, name: v.name, filter: url.filter, ...(url.search && { search: url.search }), ...(url.search && url.inText && { inText: true }), ...(sort?.length && { sort }), ...(v.columns && { columns: v.columns }) } : v)) },
                   `Updated view “${view.name}”`,
                 )
               }

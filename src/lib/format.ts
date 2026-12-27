@@ -2,6 +2,7 @@
 // browser), so formatters are rebuilt when it changes.
 
 let locale: string | undefined
+let signs = false
 let cache = new Map<string, Intl.NumberFormat | Intl.DateTimeFormat>()
 
 export function setLocale(next: string | undefined) {
@@ -11,6 +12,11 @@ export function setLocale(next: string | undefined) {
   } catch {
     locale = undefined
   }
+  cache = new Map()
+}
+/** € instead of EUR. */
+export function setCurrencySigns(on: boolean) {
+  signs = on
   cache = new Map()
 }
 export const getLocale = () => locale
@@ -47,13 +53,13 @@ export const formatNumber = (n: number) => numberFormat('number', { maximumFract
 export const formatPercent = (n: number) =>
   numberFormat('percent', { style: 'percent', maximumFractionDigits: 1 }).format(n)
 
-/** Always with its currency code, since "$" alone is ambiguous across archives. */
+/** With its currency code unless signs are asked for, since "$" alone is ambiguous across archives. */
 export function formatMoney(n: number, currency: string | null, compact = false): string {
   if (!currency) return compact ? formatCompact(n) : numberFormat('amount', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n)
   return numberFormat(`money:${currency}:${compact}`, {
     style: 'currency',
     currency,
-    currencyDisplay: 'code',
+    currencyDisplay: signs ? 'symbol' : 'code',
     ...(compact && { notation: 'compact', maximumFractionDigits: 1 }),
   })
     .format(n)
@@ -61,3 +67,17 @@ export function formatMoney(n: number, currency: string | null, compact = false)
 }
 export const formatCompact = (n: number) =>
   numberFormat('compact', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+
+/** "+12%", or "12 times as much" where a percentage says little. Null if there is nothing to compare with. */
+export function formatChange(now: number, before: number): string | null {
+  if (!before) return null
+  const share = (now - before) / Math.abs(before)
+  if (before > 0 && now / before > 4) return `${formatNumber(Math.round((now / before) * (now / before < 10 ? 10 : 1)) / (now / before < 10 ? 10 : 1))} times as much`
+  return `${share > 0 ? '+' : ''}${formatPercent(share)}`
+}
+export const formatSize = (bytes: number) =>
+  bytes < 1e6 ? `${formatNumber(Math.max(1, Math.round(bytes / 1e3)))} KB` : `${formatNumber(Math.round(bytes / 1e5) / 10)} MB`
+
+/** So that a search for € finds amounts in EUR. */
+export const currencySign = (currency: string | null) =>
+  currency && numberFormat(`sign:${currency}`, { style: 'currency', currency, currencyDisplay: 'narrowSymbol' }).formatToParts(0).find((p) => p.type === 'currency')?.value

@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
+import { useQueries, useQuery, type QueryClient } from '@tanstack/react-query'
 import { ConnectionError, adoptStoredToken, getConnection } from '@/lib/connection'
 import { toCustomFieldDefs, type CustomFieldDef } from '@/parsing/customFields'
 import { toNormalizedDocument, type NormalizedDocument } from '@/models/document'
@@ -18,6 +19,8 @@ export interface Archive {
   catalog: Catalog
   /** What /config/insights.json holds, if one is mounted; text when it isn't valid JSON. */
   file: unknown
+  /** Turns one more document from Paperless into the app's own form. */
+  normalize: (docs: PaperlessDocument[]) => NormalizedDocument[]
 }
 
 export const PROGRESS_KEY = ['progress']
@@ -94,21 +97,23 @@ export function useArchive({ enabled }: { enabled: boolean }) {
         documentType: documents.some((d) => d.document_type != null),
       }
 
-      const normalized = documents.map((doc) =>
-        toNormalizedDocument(doc, lookups, customFieldDefs, expected, connection.publicUrl),
-      )
-      // Links arrive as IDs; people know documents by title.
-      const titles = new Map(normalized.map((doc) => [doc.id, doc.title]))
-      for (const doc of normalized) {
-        for (const cf of doc.customFields) {
-          if (cf.links) cf.display = cf.links.map((id) => titles.get(id) ?? `#${id}`).join(', ')
+      const titles = new Map(documents.map((doc) => [doc.id, doc.title]))
+      const normalize = (docs: PaperlessDocument[]) => {
+        const normalized = docs.map((doc) => toNormalizedDocument(doc, lookups, customFieldDefs, expected, connection.publicUrl))
+        // Links arrive as IDs; people know documents by title.
+        for (const doc of normalized) {
+          for (const cf of doc.customFields) {
+            if (cf.links) cf.display = cf.links.map((id) => titles.get(id) ?? `#${id}`).join(', ')
+          }
         }
+        return normalized
       }
 
       const options = (items: NamedObject[]) =>
         items.map((item) => ({ id: String(item.id), label: item.name }))
       return {
-        documents: normalized,
+        documents: normalize(documents),
+        normalize,
         file,
         customFieldDefs,
         catalog: buildCatalog(
@@ -123,4 +128,55 @@ export function useArchive({ enabled }: { enabled: boolean }) {
       }
     },
   })
+}
+
+/** Reads one document again, for when it was just changed in Paperless. False if it is gone. */
+export async function reloadDocument(client: QueryClient, id: number): Promise<boolean> {
+  const connection = getConnection()
+  if (!connection) return true
+  const [raw] = await fetchAll<PaperlessDocument>(connection, 'documents', { query: `&id__in=${id}&fields=${DOCUMENT_FIELDS.join(',')}` })
+  client.setQueryData<Archive>(['archive'], (archive) => {
+    if (!archive) return archive
+    if (raw && raw.id !== id) return archive
+    const documents = raw
+      ? archive.documents.map((d) => (d.id === id ? archive.normalize([raw])[0] : d))
+      : archive.documents.filter((d) => d.id !== id)
+    return { ...archive, documents }
+  })
+  return raw !== undefined
+}
+
+export interface TextSearch {
+  hits: Map<string, Set<number>>
+  pending: Set<string>
+  failed: Set<string>
+}
+
+/** Asks Paperless which documents contain these words in their text. */
+export function useTextSearch(searches: string[]): TextSearch {
+  const results = useQueries({
+    queries: searches.map((search) => ({
+      queryKey: ['text', search],
+      staleTime: 5 * 60 * 1000,
+      retry: false,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const connection = getConnection()
+        if (!connection) return []
+        const found = await fetchAll<{ id: number }>(connection, 'documents', { signal, query: `&query=${encodeURIComponent(search)}&fields=id` })
+        return found.map((d) => d.id)
+      },
+    })),
+  })
+  const asked = searches.join('\n')
+  const state = results.map((r) => `${r.status}${r.dataUpdatedAt}`).join()
+  return useMemo(() => {
+    const at = (test: (r: (typeof results)[number]) => boolean) => new Set(searches.filter((_, i) => test(results[i])))
+    return {
+      hits: new Map(searches.flatMap((s, i) => (results[i].data ? [[s, new Set(results[i].data)] as const] : []))),
+      pending: at((r) => r.isPending),
+      failed: at((r) => r.isError),
+    }
+    // The results are a new list every time; their state says whether anything changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked, state])
 }

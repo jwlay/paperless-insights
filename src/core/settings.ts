@@ -50,13 +50,18 @@ export function parseSettings(raw: unknown): { settings: Settings; problems: str
   }
 
   const { shape } = settingsSchema
-  for (const key of ['baseCurrency', 'excluded', 'linkedOnce', 'display', 'columns', 'hiddenTags'] as const) {
+  for (const key of ['baseCurrency', 'ratesSource', 'excluded', 'linkedOnce', 'income', 'due', 'dismissed', 'display', 'columns', 'hiddenTags'] as const) {
     if (raw[key] === undefined) continue
+    // Switched off here, although the mounted file has it.
+    if (raw[key] === null) {
+      Object.assign(settings, { [key]: null })
+      continue
+    }
     const parsed = shape[key].safeParse(raw[key])
     if (parsed.success) Object.assign(settings, { [key]: parsed.data })
     else problems.push(`${key}: ${parsed.error.issues[0].message}`)
   }
-  for (const key of ['rates', 'tagSets', 'requiredMetadata'] as const) {
+  for (const key of ['rates', 'tagSets', 'requiredMetadata', 'recurring'] as const) {
     if (raw[key] === undefined) continue
     Object.assign(settings, { [key]: items(key, raw[key], shape[key].unwrap().element as ZodType<unknown>) })
   }
@@ -73,20 +78,46 @@ export function parseSettings(raw: unknown): { settings: Settings; problems: str
 }
 
 /** Own changes win over the mounted file, setting by setting. */
-export const mergeLayers = (file: Settings, own: Settings): Settings => ({ ...file, ...own })
+export const mergeLayers = (file: Settings, own: Settings): Settings =>
+  Object.fromEntries(Object.entries({ ...file, ...own }).filter(([, value]) => value != null)) as Settings
 
 // ---- import ----------------------------------------------------------------
 
-const LISTS = { views: 'view', dashboards: 'dashboard', tagSets: 'tag set', rates: 'exchange rate', requiredMetadata: 'metadata rule' } as const
+const LISTS = { views: 'view', dashboards: 'dashboard', tagSets: 'tag set', rates: 'exchange rate', requiredMetadata: 'metadata rule', recurring: 'decision on recurring payments' } as const
 type ListKey = keyof typeof LISTS
+const PLURALS: Partial<Record<ListKey, string>> = { recurring: 'decisions on recurring payments' }
 const identity = (key: ListKey, item: unknown): string => {
-  const o = item as { name?: string; currency?: string; period?: string }
+  const o = item as { name?: string; currency?: string; period?: string; correspondent?: string; amount?: number }
+  if (key === 'recurring') return `${o.correspondent} ${o.currency} ${o.amount}`
   return key === 'rates' ? `${o.currency} ${o.period ?? ''}` : (o.name ?? JSON.stringify(item))
 }
 
 /** Adds what is new and replaces what has the same name. */
 export function mergeImport(current: Settings, incoming: Settings): Settings {
+  // What replaces something of the same name takes over its ID, so that every
+  // card pointing there still does; cards in the file follow to the new ID.
+  const newId = new Map<string, string>()
+  const adopt = <T extends { id: string; name: string }>(old: T[] | undefined, items: T[] | undefined, moved?: Map<string, string>) => {
+    if (!items) return undefined
+    const taken = new Set(old?.map((o) => o.id))
+    const used = new Set<string>()
+    return items.map((item) => {
+      const same = old?.find((o) => o.name === item.name && !used.has(o.id))
+      let id = same?.id ?? item.id
+      for (let n = 2; !same && (taken.has(id) || used.has(id)); n++) id = `${item.id}-${n}`
+      used.add(id)
+      moved?.set(item.id, id)
+      return { ...item, id }
+    })
+  }
+  const views = adopt(current.views, incoming.views, newId)
+  const dashboards = adopt(current.dashboards, incoming.dashboards)?.map((d) => ({
+    ...d,
+    cards: d.cards.map((c) => (c.view ? { ...c, view: newId.get(c.view) ?? current.views?.find((v) => v.name === c.view)?.id ?? c.view } : c)),
+  }))
+  incoming = { ...incoming, ...(views && { views }), ...(dashboards && { dashboards }) }
   const result: Settings = { ...current, ...incoming }
+  if (current.dismissed && incoming.dismissed) result.dismissed = [...new Set([...current.dismissed, ...incoming.dismissed])]
   for (const key of Object.keys(LISTS) as ListKey[]) {
     if (!current[key] || !incoming[key]) continue
     const names = new Set(incoming[key].map((i) => identity(key, i)))
@@ -96,6 +127,13 @@ export function mergeImport(current: Settings, incoming: Settings): Settings {
   if (result.views) result.views = withIds(result.views, (v) => v.name)
   if (result.dashboards) result.dashboards = withIds(result.dashboards, (d) => d.name)
   return result
+}
+
+/** By currency, because a table of monthly rates has hundreds of entries. */
+function describeRates(identities: string[]): string {
+  const periods = new Map<string, string[]>()
+  for (const [currency, period] of identities.map((i) => i.split(' '))) periods.set(currency, [...(periods.get(currency) ?? []), period || 'any time'])
+  return [...periods].sort(([a], [b]) => a.localeCompare(b)).map(([currency, list]) => `${currency} (${list.length > 3 ? list.length : list.sort().join(', ')})`).join(', ')
 }
 
 /** What an import would do, in words. */
@@ -108,10 +146,12 @@ export function describeChanges(before: Settings, after: Settings): string[] {
     const removed = [...old.keys()].filter((k) => !next.has(k))
     const changed = [...next].filter(([k, v]) => old.has(k) && old.get(k) !== v).map(([k]) => k)
     for (const [verb, list] of [['Add', added], ['Replace', changed], ['Remove', removed]] as const) {
-      if (list.length) lines.push(`${verb} ${list.length} ${LISTS[key]}${list.length === 1 ? '' : 's'}${key === 'requiredMetadata' ? '' : `: ${list.join(', ')}`}`)
+      if (!list.length) continue
+      const what = list.length === 1 ? LISTS[key] : (PLURALS[key] ?? `${LISTS[key]}s`)
+      lines.push(`${verb} ${list.length} ${what}${key === 'requiredMetadata' || key === 'recurring' ? '' : `: ${key === 'rates' ? describeRates(list) : list.join(', ')}`}`)
     }
   }
-  const labels = { baseCurrency: 'base currency', excluded: 'documents left out of totals', linkedOnce: 'linked documents', hiddenTags: 'hidden tags', display: 'language and display', columns: 'table columns' }
+  const labels = { baseCurrency: 'base currency', ratesSource: 'source of the exchange rates', income: 'what counts as income', due: 'due dates', dismissed: 'hints marked as fine', excluded: 'documents left out of totals', linkedOnce: 'linked documents', hiddenTags: 'hidden tags', display: 'language and display', columns: 'table columns' }
   for (const [key, label] of Object.entries(labels) as [keyof typeof labels, string][]) {
     if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) lines.push(`Change ${label}`)
   }
